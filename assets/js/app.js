@@ -1934,9 +1934,59 @@
   /* ------------------------------------------------------------------ */
   /* Sharing                                                             */
   /* ------------------------------------------------------------------ */
+  function bufferToBase64(buf) {
+    var bytes = new Uint8Array(buf);
+    var binary = '';
+    var step = 0x8000;
+    for (var i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+  }
+
+  function hasNativeShare() {
+    return !!(window.AndroidGallery && typeof window.AndroidGallery.beginShare === 'function');
+  }
+
+  async function shareViaNative(items) {
+    var bridge = window.AndroidGallery;
+    bridge.beginShare();
+    var names = [];
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var blob = item.blob;
+      if (!blob) continue;
+      var mime = item.mime || blob.type || 'application/octet-stream';
+      var name = item.name || ('gallery-' + (i + 1) + (item.kind === 'video' ? '.mp4' : '.jpg'));
+      if (!bridge.beginFile(name, mime)) throw new Error('beginFile failed');
+      var chunkSize = 512 * 1024;
+      for (var off = 0; off < blob.size; off += chunkSize) {
+        var part = blob.slice(off, Math.min(blob.size, off + chunkSize));
+        var buf = await part.arrayBuffer();
+        if (!bridge.appendChunk(bufferToBase64(buf))) throw new Error('appendChunk failed');
+      }
+      if (!bridge.finishFile(mime)) throw new Error('finishFile failed');
+      names.push(name);
+    }
+    if (!names.length) throw new Error('no files');
+    bridge.launchShare(names.length === 1 ? names[0] : 'Gallery');
+  }
+
   async function shareItems(items) {
     items = (items || []).filter(function (i) { return i.blob; });
     if (!items.length) { toast('Nothing to share'); return; }
+
+    /* Real system share sheet inside the Android app */
+    if (hasNativeShare()) {
+      try {
+        toast('Preparing to share…', null, null, 1600);
+        await shareViaNative(items);
+        return;
+      } catch (err) {
+        /* fall through to web share/download */
+      }
+    }
+
     var files = items.map(function (i) {
       try { return new File([i.blob], i.name, { type: i.mime || i.blob.type || 'application/octet-stream' }); }
       catch (e) { return null; }
