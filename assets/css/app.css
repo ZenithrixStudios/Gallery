@@ -392,14 +392,17 @@ body.selection-mode .main {
   place-items: center;
   background: transparent;
   color: var(--icon-muted);
-  transition: background 0.2s ease, color 0.2s ease, transform 0.12s ease;
+  will-change: transform;
+  transition: background 0.26s ease, color 0.26s ease, transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .tab:active .tab-pill {
-  transform: scale(0.94);
+  transform: translateY(-1px) scale(0.92);
 }
 .tab-pill .mi {
+  display: block;
   font-size: 24px;
   font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+  transition: transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .tab[data-tab='settings'] .tab-pill .mi {
   font-variation-settings: 'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 24;
@@ -408,6 +411,26 @@ body.selection-mode .main {
 .tab.active .tab-pill {
   background: var(--accent);
   color: #ffffff;
+  transform: translateY(-1.5px);
+}
+.tab.active .tab-pill .mi {
+  transform: translateY(-1.5px);
+}
+.tab.tab-pop .tab-pill {
+  animation: tabPillPop 0.48s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.tab.tab-pop .tab-pill .mi {
+  animation: tabIconLift 0.48s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes tabPillPop {
+  0% { transform: translateY(1px) scale(0.78); }
+  55% { transform: translateY(-2.5px) scale(1.08); }
+  100% { transform: translateY(-1.5px) scale(1); }
+}
+@keyframes tabIconLift {
+  0% { transform: translateY(3px) scale(0.86); }
+  55% { transform: translateY(-3px) scale(1.06); }
+  100% { transform: translateY(-1.5px) scale(1); }
 }
 .tab-label {
   font-size: 11.5px;
@@ -416,12 +439,20 @@ body.selection-mode .main {
   letter-spacing: 0.05px;
   color: var(--text);
   opacity: 0;
-  transform: translateY(-1px);
-  transition: opacity 0.16s ease;
+  transform: translateY(-3px) scale(0.88);
+  transition: opacity 0.22s ease, transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
   white-space: nowrap;
 }
 .tab.active .tab-label {
   opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.tab.tab-pop .tab-label {
+  animation: tabLabelIn 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes tabLabelIn {
+  0% { opacity: 0; transform: translateY(-5px) scale(0.86); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 /* --------------------------------------------------------------------------
@@ -607,8 +638,19 @@ body.selection-mode .main {
   text-align: left;
   isolation: isolate;
 }
+.tile .tile-el {
+  transition: opacity 0.22s ease, transform 0.18s ease;
+}
 .tile:active .tile-el {
-  transform: scale(0.985);
+  transform: scale(0.97);
+}
+.tile:active::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
 }
 .tile-el {
   position: absolute;
@@ -727,6 +769,12 @@ body.selection-mode .main {
 .tile.is-selected .select-dot,
 .list-row.is-selected .select-dot {
   background: var(--accent-bright);
+  animation: dotPop 0.26s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes dotPop {
+  0% { transform: scale(0.55); }
+  60% { transform: scale(1.14); }
+  100% { transform: scale(1); }
 }
 .select-dot .mi {
   font-size: 15px;
@@ -758,6 +806,10 @@ body.selection-mode .main {
   color: var(--text);
   background: none;
   border: 0;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.album-card:active {
+  transform: scale(0.965);
 }
 .album-cover {
   position: relative;
@@ -773,7 +825,7 @@ body.selection-mode .main {
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 .album-card:active .album-cover .tile-el {
-  transform: scale(1.025);
+  transform: scale(1.04);
 }
 .album-cover .video-badge {
   top: 8px;
@@ -837,8 +889,11 @@ body.selection-mode .main {
   color: var(--text);
   isolation: isolate;
 }
+.list-row {
+  transition: background 0.16s ease;
+}
 .list-row:active {
-  background: var(--surface);
+  background: var(--surface-2);
 }
 .list-thumb {
   position: relative;
@@ -1077,7 +1132,7 @@ button.s-row.row-trash:active {
   transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.1s ease;
 }
 .switch:active {
-  transform: scale(0.96);
+  transform: scale(0.94);
 }
 .switch-thumb {
   position: absolute;
@@ -1185,6 +1240,12 @@ button.s-row.row-trash:active {
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 16px 2px;
+}
+.sheet-btn {
+  transition: transform 0.12s ease, background 0.16s ease, opacity 0.16s ease;
+}
+.sheet-btn:active {
+  transform: scale(0.97);
 }
 .sheet-btn {
   height: 40px;
@@ -1546,6 +1607,21 @@ button.s-row.row-trash:active {
   overflow: hidden;
   touch-action: none;
 }
+.viewer:not([hidden]) {
+  animation: viewerOpen 0.24s ease both;
+}
+@keyframes viewerOpen {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.viewer-img,
+.viewer-video {
+  animation: viewerMediaIn 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes viewerMediaIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .viewer-top {
   position: absolute;
   top: 0;
@@ -1867,6 +1943,14 @@ button.s-row.row-trash:active {
   background: var(--surface);
   border-top: 1px solid var(--divider);
   box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.24);
+  animation: selBarIn 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.selection-bar[hidden] {
+  display: none !important;
+}
+@keyframes selBarIn {
+  from { transform: translateY(100%); opacity: 0.4; }
+  to { transform: translateY(0); opacity: 1; }
 }
 .sel-action {
   flex: 1 1 0;
@@ -2146,4 +2230,59 @@ body.is-dragging::after {
 /* Dense album grid: media grid starts right under the sub header */
 .album-content .media-grid {
   padding-top: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Motion polish
+   -------------------------------------------------------------------------- */
+.tabbar {
+  transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease;
+}
+.opt-btn,
+.folder-opt {
+  transition: background 0.16s ease, transform 0.12s ease;
+}
+.opt-btn:active,
+.folder-opt:active {
+  background: var(--surface-2);
+}
+button.s-row {
+  transition: background 0.18s ease;
+}
+button.s-row:active {
+  background: var(--surface-2);
+}
+button.s-row.row-trash:active {
+  background: var(--row-highlight);
+  filter: brightness(1.08);
+}
+.icon-btn .mi,
+.icon-btn .sort-glyph,
+.search-clear .mi,
+.viewer-btn .mi {
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.icon-btn:active .mi,
+.icon-btn:active .sort-glyph {
+  transform: scale(0.88);
+}
+.sheet-panel {
+  transition: transform 0.3s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.22s ease;
+}
+.viewer-top,
+.viewer-bottom {
+  transition: opacity 0.26s ease, transform 0.26s ease;
+}
+.viewer.chrome-hidden .viewer-top {
+  transform: translateY(-8px);
+}
+.viewer.chrome-hidden .viewer-bottom {
+  transform: translateY(8px);
+}
+.pin-badge {
+  animation: pinDrop 0.34s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes pinDrop {
+  from { opacity: 0; transform: translateY(-5px) scale(0.7); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }

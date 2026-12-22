@@ -53,6 +53,10 @@
   var urlCache = new Map();
   var viewerToken = 0;
   var saveTimer = null;
+  var lastTabActive = null;
+  var lastViewKey = '';
+  var lastViewKind = '';
+  var tabPopTimer = null;
 
   function escHtml(v) {
     return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -522,13 +526,32 @@
   function renderTabbar() {
     var active = State.route.name === 'tabs' ? State.route.tab : State.lastTabsTab;
     tabbarEl.hidden = State.route.name !== 'tabs' || !!State.selection;
-    tabbarEl.innerHTML = TABS.map(function (t) {
-      var on = t.id === active;
-      return '<button class="tab' + (on ? ' active' : '') + '" type="button" data-action="tab" data-tab="' + t.id + '" aria-label="' + t.label + '"' + (on ? ' aria-current="page"' : '') + '>' +
-        '<span class="tab-pill">' + mi(t.icon) + '</span>' +
-        '<span class="tab-label">' + t.label + '</span>' +
-        '</button>';
-    }).join('');
+    if (tabbarEl.children.length !== TABS.length) {
+      tabbarEl.innerHTML = TABS.map(function (t) {
+        return '<button class="tab" type="button" data-action="tab" data-tab="' + t.id + '" aria-label="' + t.label + '">' +
+          '<span class="tab-pill">' + mi(t.icon) + '</span>' +
+          '<span class="tab-label">' + t.label + '</span>' +
+          '</button>';
+      }).join('');
+    }
+    var changed = lastTabActive !== active;
+    lastTabActive = active;
+    Array.prototype.forEach.call(tabbarEl.children, function (tab) {
+      var on = tab.dataset.tab === active;
+      tab.classList.toggle('active', on);
+      if (on) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
+      if (on && changed) {
+        tab.classList.remove('tab-pop');
+        void tab.offsetWidth;
+        tab.classList.add('tab-pop');
+        if (tabPopTimer) clearTimeout(tabPopTimer);
+        tabPopTimer = setTimeout(function () {
+          tabPopTimer = null;
+          tab.classList.remove('tab-pop');
+        }, 520);
+      }
+    });
   }
 
   function renderSelectionBar() {
@@ -727,7 +750,7 @@
       '<h2 class="section-head">About</h2>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="privacyPolicy"><span class="s-text"><span class="s-title">Privacy Policy</span></span></button>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="rateUs"><span class="s-text"><span class="s-title">Rate Us</span></span></button>' +
-      sRowSub('appVersion', 'App Version', 'v6.0.10') +
+      sRowSub('appVersion', 'App Version', 'v1.0.0') +
       '<button class="s-row" type="button" data-action="setting-open" data-key="feedback"><span class="s-text"><span class="s-title">Feedback</span></span></button>' +
       '</div>';
   }
@@ -735,6 +758,42 @@
   /* ------------------------------------------------------------------ */
   /* Main render / chrome                                                */
   /* ------------------------------------------------------------------ */
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function animateViewIn(prevKind, newKind, prevKey, newKey) {
+    if (prefersReducedMotion() || !mainEl.animate) return;
+    var dx = 0, dy = 0;
+    if (newKind === 'album' && prevKind !== 'album') dx = 26;
+    else if (newKind === 'trash' && prevKind !== 'trash') dx = 26;
+    else if (newKind === 'tabs' && (prevKind === 'album' || prevKind === 'trash')) dx = -18;
+    else if (newKind === 'tabs' && prevKind === 'tabs') dy = 8;
+    else if (newKind === 'album' && prevKind === 'album') dy = 4;
+    try {
+      mainEl.animate(
+        [{ opacity: 0, transform: 'translate3d(' + dx + 'px,' + dy + 'px,0)' }, { opacity: 1, transform: 'translate3d(0,0,0)' }],
+        { duration: 290, easing: 'cubic-bezier(0.22, 0.8, 0.24, 1)' }
+      );
+    } catch (e) {}
+    var nodes = $$('.tile, .album-card, .list-row, .trash-note, .empty-state', mainEl).slice(0, 24);
+    nodes.forEach(function (el, i) {
+      if (!el.animate) return;
+      try {
+        el.animate(
+          [{ opacity: 0, transform: 'translateY(9px) scale(0.985)' }, { opacity: 1, transform: 'translateY(0) scale(1)' }],
+          { duration: 280, delay: Math.min(i, 14) * 16, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', fill: 'backwards' }
+        );
+      } catch (e2) {}
+    });
+  }
+
+  function viewKeyFor(route) {
+    if (route.name === 'album') return 'album:' + route.album + ':' + State.albumLayout;
+    if (route.name === 'trash') return 'trash';
+    return 'tabs:' + route.tab;
+  }
+
   function renderMain(keepScroll) {
     var prevTop = mainEl.scrollTop;
     var route = State.route;
@@ -747,6 +806,12 @@
     mainEl.innerHTML = html;
     mainEl.scrollTop = keepScroll ? prevTop : 0;
     hydrateTiles(mainEl);
+    var key = viewKeyFor(route);
+    if (State.ready && key !== lastViewKey) {
+      animateViewIn(lastViewKind, route.name === 'tabs' ? 'tabs' : route.name, lastViewKey, key);
+    }
+    lastViewKey = key;
+    lastViewKind = route.name === 'tabs' ? 'tabs' : route.name;
   }
 
   function renderAll(keepScroll) {
@@ -1533,7 +1598,7 @@
     ];
     openSheet({
       title: 'Privacy Policy',
-      subtitle: 'Effective December 2026 · Gallery v6.0.10',
+      subtitle: 'Effective December 2026 · Gallery v1.0.0',
       body: '<div class="help-list">' + sections.map(function (s) {
         return '<div class="help-item"><p class="help-q">' + escHtml(s[0]) + '</p><p class="help-a">' + escHtml(s[1]) + '</p></div>';
       }).join('') + '</div>',
@@ -1544,9 +1609,9 @@
   function openAbout() {
     openSheet({
       title: 'App Version',
-      subtitle: 'Gallery v6.0.10',
+      subtitle: 'Gallery v1.0.0',
       body: '<div class="info-list">' +
-        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v6.0.10</span></div>' +
+        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v1.0.0</span></div>' +
         '<div class="info-row"><span class="info-label">Build</span><span class="info-value">Offline web edition</span></div>' +
         '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
         '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
