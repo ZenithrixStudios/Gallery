@@ -1,0 +1,13 @@
+# Build output
+dist/
+*.apk
+*.aab
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/www/
+.gradle/
+node_modules/
+.DS_Store
+android/app/src/main/assets/www/

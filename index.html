@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#121212">
+  <meta name="color-scheme" content="dark light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="Gallery — a fast, private offline photo and video gallery. Your media never leaves your device.">
+  <title>Gallery</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="assets/icons/favicon.svg">
+  <link rel="apple-touch-icon" href="assets/icons/icon-192.png">
+  <link rel="stylesheet" href="assets/css/app.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <header id="app-header" class="app-header" aria-label="Gallery header"></header>
+    <main id="main" class="main" tabindex="-1"></main>
+  </div>
+
+  <nav id="tabbar" class="tabbar" aria-label="Main navigation"></nav>
+  <div id="selection-bar" class="selection-bar" hidden aria-label="Selection actions"></div>
+
+  <div id="viewer" class="viewer" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-label="Media viewer">
+    <div class="viewer-top">
+      <button class="icon-btn viewer-btn" type="button" data-action="close-viewer" aria-label="Back">
+        <span class="mi">arrow_back</span>
+      </button>
+      <div class="viewer-title">
+        <div id="viewer-name" class="viewer-name"></div>
+        <div id="viewer-sub" class="viewer-sub"></div>
+      </div>
+      <button class="icon-btn viewer-btn" type="button" id="viewer-fav" data-action="viewer-favorite" aria-label="Favorite">
+        <span class="mi">favorite</span>
+      </button>
+      <button class="icon-btn viewer-btn" type="button" data-action="viewer-menu" aria-label="More options">
+        <span class="mi">more_vert</span>
+      </button>
+    </div>
+
+    <div id="viewer-stage" class="viewer-stage">
+      <div id="viewer-media-wrap" class="viewer-media-wrap"></div>
+      <div id="viewer-loading" class="viewer-loading" hidden>
+        <span class="spinner spinner-light"></span>
+      </div>
+      <button class="viewer-nav viewer-nav-prev" type="button" data-action="viewer-prev" aria-label="Previous">
+        <span class="mi">chevron_left</span>
+      </button>
+      <button class="viewer-nav viewer-nav-next" type="button" data-action="viewer-next" aria-label="Next">
+        <span class="mi">chevron_right</span>
+      </button>
+      <div id="viewer-slideshow-note" class="viewer-slideshow-note" hidden>
+        <span class="mi">slideshow</span>
+        <span>Slideshow playing — tap to stop</span>
+      </div>
+    </div>
+
+    <div id="viewer-bottom" class="viewer-bottom">
+      <button class="viewer-action" type="button" data-action="viewer-share">
+        <span class="mi">share</span><span>Share</span>
+      </button>
+      <button class="viewer-action" type="button" data-action="viewer-slideshow">
+        <span class="mi">slideshow</span><span>Slideshow</span>
+      </button>
+      <button class="viewer-action" type="button" data-action="viewer-delete">
+        <span class="mi">delete</span><span>Delete</span>
+      </button>
+      <button class="viewer-action" type="button" data-action="viewer-info">
+        <span class="mi">info</span><span>Details</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="sheet-root" class="sheet-root" hidden></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <div id="progress-root" class="progress-root" hidden></div>
+
+  <!-- Native pickers (kept outside the rendered views so they survive re-renders) -->
+  <input id="file-picker" class="visually-hidden" type="file" accept="image/*,video/*,.mkv,.heic,.heif,.avif" multiple tabindex="-1" aria-hidden="true">
+  <input id="folder-picker" class="visually-hidden" type="file" webkitdirectory directory multiple tabindex="-1" aria-hidden="true">
+  <input id="camera-picker" class="visually-hidden" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+
+  <noscript>
+    <div class="noscript">Gallery needs JavaScript enabled to read and display your photos and videos on this device.</div>
+  </noscript>
+
+  <script src="assets/js/icons.js" defer></script>
+  <script src="assets/js/store.js" defer></script>
+  <script src="assets/js/media.js" defer></script>
+  <script src="assets/js/app.js" defer></script>
+</body>
+</html>

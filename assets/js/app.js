@@ -1,0 +1,3039 @@
+/* Gallery — application logic (part 1: state, rendering, grids, albums, settings view) */
+(function () {
+  'use strict';
+
+  var Icons = window.Icons;
+  var Store = window.GalleryStore;
+  var Media = window.GalleryMedia;
+  var mi = Icons.mi;
+  var esc = Icons.escapeAttr;
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+  function nextFrame() { return new Promise(function (r) { requestAnimationFrame(function () { r(); }); }); }
+
+  var THEME_COLORS = Store.THEME_COLORS;
+  var TABS = [
+    { id: 'photos', label: 'Photos', icon: 'image' },
+    { id: 'videos', label: 'Videos', icon: 'smart_display' },
+    { id: 'albums', label: 'Albums', icon: 'photo_library' },
+    { id: 'settings', label: 'Settings', icon: 'settings' }
+  ];
+  var SORT_OPTIONS = [
+    { value: 'newest', label: 'Newest first' },
+    { value: 'oldest', label: 'Oldest first' },
+    { value: 'name_asc', label: 'Name (A–Z)' },
+    { value: 'name_desc', label: 'Name (Z–A)' },
+    { value: 'largest', label: 'Largest first' }
+  ];
+  var CONFLICT_LABELS = { keep_both: 'Keep both', replace: 'Replace', skip: 'Skip' };
+  var LOOP_LABELS = { all: 'Loop All', one: 'Loop One', off: 'No Loop' };
+  var TRANSITION_LABELS = { fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
+  var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
+  var THEME_LABELS = { dark: 'Dark', light: 'Light', system: 'System default' };
+
+  var State = {
+    settings: Store.defaults(),
+    items: [],
+    byId: new Map(),
+    roots: [],
+    route: { name: 'tabs', tab: 'albums' },
+    lastTabsTab: 'albums',
+    albumLayout: 'grid',
+    search: { active: false, query: '' },
+    selection: null,
+    viewer: null,
+    sheet: null,
+    cache: { count: 0, size: 0 },
+    cancelImport: false,
+    ready: false
+  };
+
+  var mainEl, headerEl, tabbarEl, viewerEl, stageEl, wrapEl, sheetRoot, progressRoot, selectionBarEl;
+  var tileObserver = null;
+  var urlCache = new Map();
+  var viewerToken = 0;
+  var saveTimer = null;
+
+  function escHtml(v) {
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Theme                                                               */
+  /* ------------------------------------------------------------------ */
+  function hexToRgb(hex) {
+    var m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
+    return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [2, 119, 189];
+  }
+
+  function currentThemeColor() {
+    var want = String(State.settings.themeColor || '').toLowerCase();
+    for (var i = 0; i < THEME_COLORS.length; i++) {
+      if (THEME_COLORS[i].bright.toLowerCase() === want) return THEME_COLORS[i];
+    }
+    return THEME_COLORS[0];
+  }
+
+  function applyTheme() {
+    var mode = State.settings.themeMode;
+    var dark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    var c = currentThemeColor();
+    var rgb = hexToRgb(c.accent);
+    var rootStyle = document.documentElement.style;
+    rootStyle.setProperty('--accent', c.accent);
+    rootStyle.setProperty('--accent-bright', c.bright);
+    rootStyle.setProperty('--theme-bright', c.bright);
+    rootStyle.setProperty('--accent-rgb', rgb.join(', '));
+    rootStyle.setProperty('--empty-icon-bg', 'rgba(' + rgb.join(', ') + ', 0.13)');
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', dark ? '#121212' : '#f6f6f8');
+  }
+
+  function persistSettings() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () { Store.saveSettings(State.settings).catch(function () {}); }, 50);
+  }
+
+  function commitSettings() {
+    clearTimeout(saveTimer);
+    return Store.saveSettings(State.settings).catch(function () {});
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* URLs & object cache                                                 */
+  /* ------------------------------------------------------------------ */
+  function urlFor(key, blob) {
+    var u = urlCache.get(key);
+    if (!u) {
+      u = URL.createObjectURL(blob);
+      urlCache.set(key, u);
+    }
+    return u;
+  }
+
+  function revokeUrl(key) {
+    var u = urlCache.get(key);
+    if (u) {
+      try { URL.revokeObjectURL(u); } catch (e) {}
+      urlCache.delete(key);
+    }
+  }
+
+  function revokeAllUrls(prefix) {
+    var keys = [];
+    urlCache.forEach(function (u, k) { if (!prefix || k.indexOf(prefix) === 0) keys.push(k); });
+    keys.forEach(revokeUrl);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Data helpers                                                        */
+  /* ------------------------------------------------------------------ */
+  function rebuildIndex() {
+    State.byId = new Map();
+    State.items.forEach(function (it) { State.byId.set(it.id, it); });
+  }
+
+  function liveItems() {
+    return State.items.filter(function (i) { return !i.trashedAt; });
+  }
+
+  function trashedItems() {
+    return State.items.filter(function (i) { return !!i.trashedAt; });
+  }
+
+  function sortItems(list, mode) {
+    var copy = list.slice();
+    copy.sort(function (a, b) {
+      switch (mode) {
+        case 'oldest': return a.date - b.date || a.name.localeCompare(b.name);
+        case 'name_asc': return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        case 'name_desc': return b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' });
+        case 'largest': return (b.size || 0) - (a.size || 0) || b.date - a.date;
+        default: return b.date - a.date || a.name.localeCompare(b.name);
+      }
+    });
+    return copy;
+  }
+
+  function dayKey(ts) {
+    var d = new Date(ts || Date.now());
+    return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+  }
+
+  function dateLabel(ts) {
+    var d = new Date(ts || Date.now());
+    var now = new Date();
+    var a = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    var b = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var diff = Math.round((b - a) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function formatFullDate(ts) {
+    return new Date(ts || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  function formatDateTime(ts) {
+    var d = new Date(ts || Date.now());
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ', ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function groupsByDate(list, mode) {
+    var sorted = sortItems(list, mode);
+    var map = new Map();
+    sorted.forEach(function (it) {
+      var k = dayKey(it.date);
+      if (!map.has(k)) map.set(k, { key: k, label: dateLabel(it.date), items: [] });
+      map.get(k).items.push(it);
+    });
+    return Array.from(map.values());
+  }
+
+  function searchQuery() {
+    return State.search.active ? String(State.search.query || '').trim().toLowerCase() : '';
+  }
+
+  function matchesSearch(item, q) {
+    if (!q) return true;
+    return String(item.name || '').toLowerCase().indexOf(q) !== -1 || String(item.album || '').toLowerCase().indexOf(q) !== -1;
+  }
+
+  function getAlbums() {
+    var map = new Map();
+    liveItems().forEach(function (it) {
+      var key = it.album || 'Imports';
+      if (!map.has(key)) map.set(key, { name: key, items: [], cover: null, latest: 0 });
+      var al = map.get(key);
+      al.items.push(it);
+      if ((it.date || 0) > al.latest) { al.latest = it.date || 0; al.cover = it; }
+    });
+    var pins = State.settings.pinnedAlbums || [];
+    var mode = State.settings.defaultSort;
+    var albums = Array.from(map.values());
+    albums.forEach(function (a) {
+      a.cover = sortItems(a.items, 'newest')[0];
+      a.count = a.items.length;
+    });
+    albums.sort(function (a, b) {
+      var pa = pins.indexOf(a.name), pb = pins.indexOf(b.name);
+      if (pa !== -1 || pb !== -1) {
+        if (pa === -1) return 1;
+        if (pb === -1) return -1;
+        return pa - pb;
+      }
+      if (mode === 'name_asc') return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      if (mode === 'name_desc') return b.name.localeCompare(a.name, undefined, { sensitivity: 'base' });
+      if (mode === 'oldest') return a.latest - b.latest || a.name.localeCompare(b.name);
+      if (mode === 'largest') return b.count - a.count || a.name.localeCompare(b.name);
+      return b.latest - a.latest || a.name.localeCompare(b.name);
+    });
+    return albums;
+  }
+
+  /** Visible items for the current route (what Select all, viewer navigation, and sharing operate on). */
+  function currentVisibleItems() {
+    var q = searchQuery();
+    var route = State.route;
+    if (route.name === 'album') {
+      var list = liveItems().filter(function (i) { return i.album === route.album && matchesSearch(i, q); });
+      return sortItems(list, State.settings.defaultSort);
+    }
+    if (route.name === 'trash') {
+      return trashedItems().filter(function (i) { return matchesSearch(i, q); }).sort(function (a, b) { return (b.trashedAt || 0) - (a.trashedAt || 0); });
+    }
+    if (route.name === 'tabs') {
+      if (route.tab === 'photos') return sortItems(liveItems().filter(function (i) { return matchesSearch(i, q); }), State.settings.defaultSort);
+      if (route.tab === 'videos') return sortItems(liveItems().filter(function (i) { return i.kind === 'video' && matchesSearch(i, q); }), State.settings.defaultSort);
+    }
+    return [];
+  }
+
+  function routeAllIds() {
+    var route = State.route;
+    if (route.name === 'tabs' && route.tab === 'photos') return liveItems().filter(function (i) { return matchesSearch(i, searchQuery()); }).map(function (i) { return i.id; });
+    return currentVisibleItems().map(function (i) { return i.id; });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Tiles & lazy media loading                                          */
+  /* ------------------------------------------------------------------ */
+  function selectDot(selected) {
+    return '<span class="select-dot">' + (selected ? mi('check') : '') + '</span>';
+  }
+
+  function videoBadge(item) {
+    var dur = item.duration ? Media.formatDuration(item.duration) : '';
+    return '<span class="video-badge"><span class="play-ring">' + mi('play_arrow') + '</span>' + (dur ? '<span class="video-duration">' + escHtml(dur) + '</span>' : '') + '</span>';
+  }
+
+  function mediaTile(item) {
+    var isVideo = item.kind === 'video';
+    var selected = !!(State.selection && State.selection.ids.has(item.id));
+    var broken = !item.blob;
+    return '<button class="tile' + (selected ? ' is-selected' : '') + (broken ? ' is-broken' : '') + '" type="button" data-action="tile" data-id="' + esc(item.id) + '" data-media-id="' + esc(item.id) + '" data-longpress="1" aria-label="' + esc(item.name) + '">' +
+      '<span class="tile-fallback mi">' + (isVideo ? 'movie' : 'image') + '</span>' +
+      (isVideo && !broken ? videoBadge(item) : '') +
+      (State.selection && !broken ? selectDot(selected) : '') +
+      '</button>';
+  }
+
+  function listRow(item) {
+    var selected = !!(State.selection && State.selection.ids.has(item.id));
+    var isVideo = item.kind === 'video';
+    var meta = isVideo
+      ? mi('play_circle') + '<span>' + escHtml(item.duration ? Media.formatDuration(item.duration) : 'Video') + '</span><span class="list-meta-dot">·</span><span>' + escHtml(Media.formatBytes(item.size)) + '</span>'
+      : '<span>' + escHtml(item.width && item.height ? item.width + ' × ' + item.height : 'Photo') + '</span><span class="list-meta-dot">·</span><span>' + escHtml(Media.formatBytes(item.size)) + '</span>';
+    return '<button class="list-row' + (selected ? ' is-selected' : '') + '" type="button" data-action="tile" data-id="' + esc(item.id) + '" data-longpress="1" aria-label="' + esc(item.name) + '">' +
+      '<span class="list-thumb" data-media-id="' + esc(item.id) + '"><span class="tile-fallback mi">' + (isVideo ? 'movie' : 'image') + '</span></span>' +
+      '<span class="list-info"><span class="list-name">' + escHtml(item.name) + '</span><span class="list-meta">' + meta + '</span></span>' +
+      (State.selection ? selectDot(selected) : '') +
+      '</button>';
+  }
+
+  function hydrateTiles(root) {
+    if (tileObserver) { tileObserver.disconnect(); tileObserver = null; }
+    var targets = $$('[data-media-id]', root);
+    if (!targets.length) return;
+    if (!('IntersectionObserver' in window)) {
+      targets.forEach(loadMediaInto);
+      return;
+    }
+    tileObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        tileObserver.unobserve(en.target);
+        loadMediaInto(en.target);
+      });
+    }, { root: mainEl, rootMargin: '250px 0px' });
+    targets.forEach(function (el) { tileObserver.observe(el); });
+  }
+
+  function appendImage(host, src) {
+    var img = new Image();
+    img.className = 'tile-el';
+    img.alt = '';
+    img.decoding = 'async';
+    img.draggable = false;
+    img.onload = function () {
+      host.classList.add('is-loaded');
+      host.dataset.loaded = '1';
+      host.dataset.loading = '';
+    };
+    img.onerror = function () {
+      img.remove();
+      host.classList.add('is-broken');
+      host.dataset.loading = '';
+    };
+    img.src = src;
+    host.appendChild(img);
+  }
+
+  async function loadMediaInto(el) {
+    if (el.dataset.loading === '1' || el.dataset.loaded === '1') return;
+    var id = el.dataset.mediaId;
+    if (!id) return;
+    var item = State.byId.get(id);
+    if (!item) { el.classList.add('is-broken'); return; }
+    el.dataset.loading = '1';
+    try {
+      if (!item.blob) { el.classList.add('is-broken'); el.dataset.loading = ''; return; }
+      var thumb = await Store.getThumb(id).catch(function () { return null; });
+      var thumbUrl = thumb && thumb.blob ? urlFor('t:' + id, thumb.blob) : null;
+      if (!thumbUrl && item.kind === 'image') {
+        if (State.settings.cachePreviews) {
+          var made = await Media.createSquareThumb(item.blob);
+          if (made) {
+            Store.putThumb(id, made).catch(function () {});
+            thumbUrl = urlFor('t:' + id, made);
+          }
+        }
+        if (!thumbUrl) thumbUrl = urlFor('f:' + id, item.blob);
+      }
+      if (thumbUrl) { appendImage(el, thumbUrl); return; }
+      if (item.kind === 'video') {
+        if (State.settings.cachePreviews) {
+          var vt = await captureVideoThumb(item.blob);
+          if (vt) {
+            Store.putThumb(id, vt).catch(function () {});
+            appendImage(el, urlFor('t:' + id, vt));
+            return;
+          }
+        }
+        var vid = document.createElement('video');
+        vid.className = 'tile-el';
+        vid.muted = true;
+        vid.defaultMuted = true;
+        vid.playsInline = true;
+        vid.setAttribute('muted', '');
+        vid.setAttribute('playsinline', '');
+        vid.preload = 'metadata';
+        vid.tabIndex = -1;
+        vid.addEventListener('loadeddata', function () {
+          try { vid.currentTime = Math.min(0.15, (vid.duration || 1) / 3); } catch (e) {}
+          el.classList.add('is-loaded');
+          el.dataset.loaded = '1';
+          el.dataset.loading = '';
+        }, { once: true });
+        vid.addEventListener('error', function () {
+          vid.remove();
+          el.classList.add('is-broken');
+          el.dataset.loading = '';
+        }, { once: true });
+        vid.src = urlFor('f:' + id, item.blob);
+        el.appendChild(vid);
+        return;
+      }
+      el.classList.add('is-broken');
+      el.dataset.loading = '';
+    } catch (err) {
+      el.classList.add('is-broken');
+      el.dataset.loading = '';
+    }
+  }
+
+  function captureVideoThumb(blob, max) {
+    max = max || 420;
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(blob);
+      var v = document.createElement('video');
+      var done = false;
+      var timer = setTimeout(function () { finish(null); }, 4500);
+      function finish(result) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { v.removeAttribute('src'); v.load(); } catch (e) {}
+        URL.revokeObjectURL(url);
+        resolve(result);
+      }
+      function draw() {
+        if (done) return;
+        if (!v.videoWidth || !v.videoHeight) { finish(null); return; }
+        try {
+          var side = Math.min(v.videoWidth, v.videoHeight);
+          var sx = Math.floor((v.videoWidth - side) / 2);
+          var sy = Math.floor((v.videoHeight - side) / 2);
+          var c = document.createElement('canvas');
+          c.width = max; c.height = max;
+          var ctx = c.getContext('2d');
+          if (!ctx) { finish(null); return; }
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(v, sx, sy, side, side, 0, 0, max, max);
+          c.toBlob(function (out) { finish(out && out.size ? out : null); }, 'image/jpeg', 0.8);
+        } catch (err) { finish(null); }
+      }
+      v.muted = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.addEventListener('loadeddata', function () {
+        try { v.currentTime = Math.min(0.15, (v.duration || 1) / 3); } catch (e) { draw(); }
+      });
+      v.addEventListener('seeked', draw);
+      v.addEventListener('error', function () { finish(null); });
+      v.src = url;
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Header / tabbar / selection bar                                     */
+  /* ------------------------------------------------------------------ */
+  function searchPlaceholder() {
+    var r = State.route;
+    if (r.name === 'album') return 'Search in ' + r.album;
+    if (r.name === 'trash') return 'Search Trash';
+    if (r.name === 'tabs' && r.tab === 'albums') return 'Search albums';
+    if (r.name === 'tabs' && r.tab === 'videos') return 'Search videos';
+    return 'Search photos and videos';
+  }
+
+  function tabHeaderActions() {
+    var tab = State.route.tab;
+    if (tab === 'settings') {
+      return '<button class="icon-btn" type="button" data-action="open-trash" aria-label="Trash">' + mi('delete_outline') + '</button>' +
+        '<button class="icon-btn" type="button" data-action="open-rate-us" aria-label="Rate us">' + mi('thumb_up') + '</button>' +
+        '<button class="icon-btn" type="button" data-action="open-help" aria-label="Help">' + mi('help') + '</button>';
+    }
+    return '<button class="icon-btn" type="button" data-action="open-search" aria-label="Search">' + mi('search') + '</button>' +
+      '<button class="icon-btn" type="button" data-action="open-camera" aria-label="Camera">' + mi('photo_camera') + '</button>' +
+      '<button class="icon-btn" type="button" data-action="open-sort" aria-label="Sort">' + Icons.sortGlyph() + '</button>' +
+      '<button class="icon-btn compact" type="button" data-action="open-main-menu" aria-label="More options">' + mi('more_vert') + '</button>';
+  }
+
+  function renderHeader() {
+    var header = headerEl;
+    header.className = 'app-header';
+    var route = State.route;
+
+    if (State.selection) {
+      header.classList.add('selection');
+      var count = State.selection.ids.size;
+      var all = allVisibleSelected();
+      header.innerHTML =
+        '<button class="icon-btn back-btn" type="button" data-action="exit-selection" aria-label="Exit selection">' + mi('arrow_back') + '</button>' +
+        '<h1 class="brand">' + (count ? count + ' selected' : 'Select items') + '</h1>' +
+        '<div class="header-actions"><button class="header-text-btn" type="button" data-action="select-all">' + (all ? 'Clear all' : 'Select all') + '</button></div>';
+      return;
+    }
+
+    if (State.search.active) {
+      header.classList.add('searching');
+      header.innerHTML =
+        '<button class="icon-btn back-btn" type="button" data-action="close-search" aria-label="Close search">' + mi('arrow_back') + '</button>' +
+        '<div class="search-wrap">' +
+          '<input id="search-input" class="search-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="' + esc(searchPlaceholder()) + '" value="' + esc(State.search.query) + '" aria-label="Search">' +
+          '<button class="search-clear" type="button" data-action="clear-search" aria-label="Clear search"' + (State.search.query ? '' : ' hidden') + '>' + mi('close') + '</button>' +
+        '</div>';
+      return;
+    }
+
+    if (route.name === 'album') {
+      var inGrid = State.albumLayout === 'grid';
+      header.classList.add('sub');
+      header.innerHTML =
+        '<button class="icon-btn back-btn" type="button" data-action="go-back" aria-label="Back">' + mi('arrow_back') + '</button>' +
+        '<h1 class="brand">' + escHtml(route.album || '') + '</h1>' +
+        '<div class="header-actions">' +
+          '<button class="icon-btn" type="button" data-action="open-search" aria-label="Search">' + mi('search') + '</button>' +
+          '<button class="icon-btn" type="button" data-action="toggle-layout" aria-label="' + (inGrid ? 'List view' : 'Grid view') + '">' + mi(inGrid ? 'format_list_bulleted' : 'grid_view') + '</button>' +
+          '<button class="icon-btn compact" type="button" data-action="open-album-menu" aria-label="More options">' + mi('more_vert') + '</button>' +
+        '</div>';
+      return;
+    }
+
+    if (route.name === 'trash') {
+      header.classList.add('sub');
+      header.innerHTML =
+        '<button class="icon-btn back-btn" type="button" data-action="go-back" aria-label="Back">' + mi('arrow_back') + '</button>' +
+        '<h1 class="brand">Trash</h1>' +
+        '<div class="header-actions">' +
+          '<button class="icon-btn" type="button" data-action="empty-trash" aria-label="Empty trash">' + mi('delete_sweep') + '</button>' +
+          '<button class="icon-btn compact" type="button" data-action="open-trash-menu" aria-label="More options">' + mi('more_vert') + '</button>' +
+        '</div>';
+      return;
+    }
+
+    header.innerHTML = '<h1 class="brand">Gallery</h1><div class="header-actions">' + tabHeaderActions() + '</div>';
+  }
+
+  function renderTabbar() {
+    var active = State.route.name === 'tabs' ? State.route.tab : State.lastTabsTab;
+    tabbarEl.hidden = State.route.name !== 'tabs' || !!State.selection;
+    tabbarEl.innerHTML = TABS.map(function (t) {
+      var on = t.id === active;
+      return '<button class="tab' + (on ? ' active' : '') + '" type="button" data-action="tab" data-tab="' + t.id + '" aria-label="' + t.label + '"' + (on ? ' aria-current="page"' : '') + '>' +
+        '<span class="tab-pill">' + mi(t.icon) + '</span>' +
+        '<span class="tab-label">' + t.label + '</span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function renderSelectionBar() {
+    var s = State.selection;
+    if (!s) { selectionBarEl.hidden = true; selectionBarEl.innerHTML = ''; return; }
+    selectionBarEl.hidden = false;
+    var trashMode = s.context === 'trash';
+    var dim = s.ids.size ? '' : ' dim';
+    function act(action, icon, label, cls) {
+      return '<button class="sel-action' + (cls || '') + '" type="button" data-action="' + action + '"><span class="mi">' + icon + '</span><span>' + label + '</span></button>';
+    }
+    if (trashMode) {
+      selectionBarEl.innerHTML =
+        act('restore-selected', 'restore_from_trash', 'Restore', dim) +
+        act('delete-selected-forever', 'delete_forever', 'Delete', dim + ' danger');
+    } else {
+      selectionBarEl.innerHTML =
+        act('share-selected', 'share', 'Share', dim) +
+        act('favorite-selected', 'favorite', 'Favorite', dim) +
+        act('delete-selected', 'delete', 'Delete', dim + ' danger');
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Main views                                                          */
+  /* ------------------------------------------------------------------ */
+  function emptyStateHtml(kind) {
+    var map = {
+      photos: { icon: 'photo_library', title: 'No photos or videos yet', desc: 'Choose a folder or select files from your device to start your gallery.' },
+      videos: { icon: 'smart_display', title: 'No videos yet', desc: 'Choose a folder or select videos from your device to see them here.' },
+      albums: { icon: 'photo_album', title: 'No albums yet', desc: 'Albums are created automatically from the folders you add. Choose a folder or select files to begin.' },
+      trash: { icon: 'delete_outline', title: 'Trash is empty', desc: 'Items you delete will appear here before they are permanently removed.' }
+    };
+    var cfg = map[kind] || map.photos;
+    var actions = kind === 'trash'
+      ? '<div class="empty-actions"><button class="btn btn-ghost" type="button" data-action="go-back"><span class="mi">arrow_back</span>Back to Gallery</button></div>'
+      : '<div class="empty-actions">' +
+          '<button class="btn btn-primary" type="button" data-action="choose-folder"><span class="mi">folder_open</span>Choose folder</button>' +
+          '<button class="btn btn-ghost" type="button" data-action="pick-files"><span class="mi">add_photo_alternate</span>Select files</button>' +
+        '</div>' +
+        '<div class="empty-privacy"><span class="mi">lock</span>Your media stays private on this device</div>';
+    return '<div class="empty-state">' +
+      '<div class="empty-art"><span class="mi">' + cfg.icon + '</span></div>' +
+      '<h2 class="empty-title">' + cfg.title + '</h2>' +
+      '<p class="empty-desc">' + cfg.desc + '</p>' +
+      actions +
+      '</div>';
+  }
+
+  function noResultsHtml() {
+    var q = State.search.query || '';
+    return '<div class="empty-state">' +
+      '<div class="empty-art"><span class="mi">search</span></div>' +
+      '<h2 class="empty-title">No results found</h2>' +
+      '<p class="empty-desc">Nothing matches “' + escHtml(q) + '”. Try a different name or clear the search.</p>' +
+      '<div class="empty-actions"><button class="btn btn-ghost" type="button" data-action="clear-search"><span class="mi">close</span>Clear search</button></div>' +
+      '</div>';
+  }
+
+  function renderMediaView(tab) {
+    var all = liveItems();
+    if (tab === 'videos') all = all.filter(function (i) { return i.kind === 'video'; });
+    if (!all.length) return emptyStateHtml(tab === 'videos' ? 'videos' : 'photos');
+    var q = searchQuery();
+    var list = all.filter(function (i) { return matchesSearch(i, q); });
+    if (!list.length) return noResultsHtml();
+    var groups = groupsByDate(list, State.settings.defaultSort);
+    return groups.map(function (g) {
+      return '<section class="date-group"><h2 class="date-header">' + escHtml(g.label) + '</h2><div class="media-grid">' + g.items.map(mediaTile).join('') + '</div></section>';
+    }).join('');
+  }
+
+  function renderAlbumsView() {
+    if (!liveItems().length) return emptyStateHtml('albums');
+    var q = searchQuery();
+    var albums = getAlbums().filter(function (a) { return !q || a.name.toLowerCase().indexOf(q) !== -1; });
+    if (!albums.length) return noResultsHtml();
+    var pins = State.settings.pinnedAlbums || [];
+    var cards = albums.map(function (album) {
+      var pinned = pins.indexOf(album.name) !== -1;
+      var cover = album.cover;
+      return '<button class="album-card" type="button" data-action="open-album" data-album="' + esc(album.name) + '" data-longpress="1" aria-label="' + esc(album.name + ' (' + album.count + ')') + '">' +
+        '<span class="album-cover" data-media-id="' + (cover ? esc(cover.id) : '') + '">' +
+          '<span class="tile-fallback mi">photo_library</span>' +
+          (pinned ? '<span class="pin-badge">' + Icons.pinGlyph() + '</span>' : '') +
+        '</span>' +
+        '<span class="album-name">' + escHtml(album.name) + ' <span class="album-count">(' + album.count + ')</span></span>' +
+        '</button>';
+    }).join('');
+    return '<div class="album-view"><div class="album-grid">' + cards + '</div></div>';
+  }
+
+  function renderAlbumView(name) {
+    var all = liveItems().filter(function (i) { return i.album === name; });
+    if (!all.length) {
+      return '<div class="empty-state">' +
+        '<div class="empty-art"><span class="mi">photo_album</span></div>' +
+        '<h2 class="empty-title">This album is empty</h2>' +
+        '<p class="empty-desc">Its photos and videos may have been deleted or moved to Trash.</p>' +
+        '<div class="empty-actions"><button class="btn btn-ghost" type="button" data-action="go-back"><span class="mi">arrow_back</span>Back to Albums</button></div>' +
+        '</div>';
+    }
+    var q = searchQuery();
+    var items = sortItems(all.filter(function (i) { return matchesSearch(i, q); }), State.settings.defaultSort);
+    if (!items.length) return noResultsHtml();
+    if (State.albumLayout === 'list') {
+      return '<div class="album-content"><div class="media-list">' + items.map(listRow).join('') + '</div></div>';
+    }
+    return '<div class="album-content"><div class="media-grid dense">' + items.map(mediaTile).join('') + '</div></div>';
+  }
+
+  function trashNotice() {
+    var days = State.settings.trashRetentionDays;
+    return '<div class="trash-note"><span class="mi">info</span><span>Items in Trash are permanently deleted after ' + days + ' ' + (days === 1 ? 'day' : 'days') + '. Tap to select, long-press an item for actions.</span></div>';
+  }
+
+  function renderTrashView() {
+    var all = trashedItems().sort(function (a, b) { return (b.trashedAt || 0) - (a.trashedAt || 0); });
+    if (!all.length) return emptyStateHtml('trash');
+    var q = searchQuery();
+    var items = all.filter(function (i) { return matchesSearch(i, q); });
+    if (!items.length) return noResultsHtml();
+    return '<div class="trash-view">' + trashNotice() + '<div class="media-grid trash-grid">' + items.map(function (item) {
+      var selected = !!(State.selection && State.selection.ids.has(item.id));
+      return '<button class="tile trash-tile' + (selected ? ' is-selected' : '') + (item.blob ? '' : ' is-broken') + '" type="button" data-action="tile" data-id="' + esc(item.id) + '" data-media-id="' + esc(item.id) + '" data-longpress="1" aria-label="' + esc(item.name) + '">' +
+        '<span class="tile-fallback mi">' + (item.kind === 'video' ? 'movie' : 'image') + '</span>' +
+        (item.kind === 'video' && item.blob ? videoBadge(item) : '') +
+        (State.selection && item.blob ? selectDot(selected) : '') +
+        '</button>';
+    }).join('') + '</div></div>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Settings view                                                       */
+  /* ------------------------------------------------------------------ */
+  function sRowToggle(key, title, desc, on, cls) {
+    return '<button class="s-row' + (desc ? ' has-desc' : '') + (cls ? ' ' + cls : '') + '" type="button" data-action="setting-toggle" data-key="' + key + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '">' +
+      '<span class="s-text"><span class="s-title">' + esc(title) + '</span>' + (desc ? '<span class="s-desc">' + esc(desc) + '</span>' : '') + '</span>' +
+      '<span class="switch' + (on ? ' on' : '') + '" aria-hidden="true"><span class="switch-thumb"></span></span>' +
+      '</button>';
+  }
+
+  function sRowValue(key, title, valueHtml) {
+    return '<button class="s-row" type="button" data-action="setting-open" data-key="' + key + '">' +
+      '<span class="s-text"><span class="s-title">' + esc(title) + '</span></span>' + valueHtml + '</button>';
+  }
+
+  function sRowSub(key, title, sub) {
+    return '<button class="s-row' + (sub ? ' has-desc' : '') + '" type="button" data-action="setting-open" data-key="' + key + '">' +
+      '<span class="s-text"><span class="s-title">' + esc(title) + '</span>' + (sub ? '<span class="s-desc">' + esc(sub) + '</span>' : '') + '</span></button>';
+  }
+
+  function renderSettings() {
+    var s = State.settings;
+    var tc = currentThemeColor();
+    var cacheLabel = Media.formatCacheSize(State.cache ? State.cache.size : 0);
+    var dis = ' disabled aria-disabled="true"';
+    return '<div class="settings-view">' +
+      '<button class="adfree-row" type="button" data-action="open-adfree">' +
+        '<span class="adfree-text"><span class="adfree-title">Ad-Free Experience</span><span class="adfree-desc">No ads, no trackers, no subscriptions — free and open source</span></span>' +
+        '<span class="adfree-btn" aria-hidden="true">' + Icons.crownVip() + '</span>' +
+      '</button>' +
+
+      '<h2 class="section-head">Theme</h2>' +
+      sRowValue('themeMode', 'Theme Mode', '<span class="s-value">' + THEME_LABELS[s.themeMode] + '</span>') +
+      sRowValue('themeColor', 'Theme Color', '<span class="color-dot" style="background:' + tc.bright + '"></span>') +
+
+      '<h2 class="section-head">File Operations</h2>' +
+      sRowToggle('trashEnabled', 'Trash', "After an item is deleted, it's moved to Trash automatically", s.trashEnabled, 'row-trash') +
+      sRowValue('trashRetentionDays', 'Trash File Retention Period', '<span class="s-value">' + s.trashRetentionDays + ' ' + (Number(s.trashRetentionDays) === 1 ? 'day' : 'days') + '</span>') +
+      sRowToggle('mediaManagement', 'Media Management Permission', 'Modify or delete media files without repeated system confirmations', s.mediaManagement) +
+      sRowToggle('keepModified', 'Copy/Move/Edit Files', 'Keep old last-modified value at file operations', s.keepModified) +
+      sRowSub('fileConflict', 'File already exists when copying/moving', CONFLICT_LABELS[s.fileConflict] || 'Keep both') +
+      sRowSub('excludeFolders', 'Exclude Folders', "Select folders you don't want to scan") +
+
+      '<h2 class="section-head">Videos</h2>' +
+      sRowToggle('playVideoMode', 'Play Video Mode', "Use the app's built-in video player to open the video and play it", s.playVideoMode) +
+      sRowToggle('rememberProgress', 'Remember the last playback progress', '', s.rememberProgress) +
+      sRowValue('videoLoop', 'Video Loop', '<span class="s-value">' + (LOOP_LABELS[s.videoLoop] || 'Loop All') + '</span>') +
+
+      '<h2 class="section-head">Display</h2>' +
+      sRowSub('defaultSort', 'Default Sort Mode', '') +
+      sRowSub('initialScreen', 'Initial Screen', SCREEN_LABELS[s.initialScreen] || 'Albums') +
+      sRowToggle('maxBrightness', 'Maximum brightness when view', '', s.maxBrightness) +
+      sRowToggle('highestQuality', 'Show images at the highest quality', '', s.highestQuality) +
+
+      '<h2 class="section-head">Slideshow</h2>' +
+      sRowSub('slideshowInterval', 'Slideshow Interval', s.slideshowInterval + ' sec') +
+      sRowSub('slideshowTransition', 'Slideshow Transition', TRANSITION_LABELS[s.slideshowTransition] || 'Fade') +
+      sRowToggle('slideshowRandom', 'Slideshow Random Play', '', s.slideshowRandom) +
+
+      '<h2 class="section-head">Cache</h2>' +
+      sRowToggle('cachePreviews', 'Cache previews', 'Cache previews to speed up next loading', s.cachePreviews) +
+      '<button class="s-row" type="button" data-action="setting-open" data-key="clearCache"><span class="s-text"><span class="s-title">Clear cache</span></span><span class="s-value">' + cacheLabel + '</span></button>' +
+
+      '<h2 class="section-head">About</h2>' +
+      '<button class="s-row" type="button" data-action="setting-open" data-key="privacyPolicy"><span class="s-text"><span class="s-title">Privacy Policy</span></span></button>' +
+      '<button class="s-row" type="button" data-action="setting-open" data-key="rateUs"><span class="s-text"><span class="s-title">Rate Us</span></span></button>' +
+      sRowSub('appVersion', 'App Version', 'v6.0.10') +
+      '<button class="s-row" type="button" data-action="setting-open" data-key="feedback"><span class="s-text"><span class="s-title">Feedback</span></span></button>' +
+      '</div>';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Main render / chrome                                                */
+  /* ------------------------------------------------------------------ */
+  function renderMain(keepScroll) {
+    var prevTop = mainEl.scrollTop;
+    var route = State.route;
+    var html;
+    if (route.name === 'album') html = renderAlbumView(route.album);
+    else if (route.name === 'trash') html = renderTrashView();
+    else if (route.tab === 'settings') html = renderSettings();
+    else if (route.tab === 'albums') html = renderAlbumsView();
+    else html = renderMediaView(route.tab);
+    mainEl.innerHTML = html;
+    mainEl.scrollTop = keepScroll ? prevTop : 0;
+    hydrateTiles(mainEl);
+  }
+
+  function renderAll(keepScroll) {
+    renderHeader();
+    renderTabbar();
+    renderSelectionBar();
+    document.body.classList.toggle('no-tabbar', State.route.name !== 'tabs');
+    document.body.classList.toggle('selection-mode', !!State.selection);
+    document.body.classList.toggle('viewer-open', !!State.viewer);
+    renderMain(keepScroll !== false);
+    if (State.search.active) {
+      var inp = $('#search-input');
+      if (inp && document.activeElement !== inp) {
+        inp.focus();
+        try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {}
+      }
+    }
+  }
+
+  function renderMainOnly() {
+    renderMain(true);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Progress dialog                                                     */
+  /* ------------------------------------------------------------------ */
+  function showProgress(title, detail, indeterminate) {
+    progressRoot.hidden = false;
+    progressRoot.innerHTML = '<div class="progress-card" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<span class="spinner"></span>' +
+      '<div class="progress-title">' + esc(title) + '</div>' +
+      '<p class="progress-detail">' + escHtml(detail || '') + '</p>' +
+      '<div class="progress-track"><div class="progress-fill' + (indeterminate ? ' indeterminate' : '') + '" style="width:' + (indeterminate ? '100' : '0') + '%"></div></div>' +
+      '<button class="progress-cancel" type="button" data-action="cancel-import">Cancel</button>' +
+      '</div>';
+  }
+
+  function updateProgress(done, total, name) {
+    if (progressRoot.hidden) return;
+    var detail = progressRoot.querySelector('.progress-detail');
+    var fill = progressRoot.querySelector('.progress-fill');
+    if (detail) detail.textContent = done + ' of ' + total + (name ? ' · ' + name : '');
+    if (fill) {
+      fill.classList.remove('indeterminate');
+      fill.style.width = Math.round((done / Math.max(1, total)) * 100) + '%';
+    }
+  }
+
+  function setProgressDetail(text) {
+    if (progressRoot.hidden) return;
+    var detail = progressRoot.querySelector('.progress-detail');
+    if (detail) detail.textContent = text;
+  }
+
+  function hideProgress() {
+    progressRoot.hidden = true;
+    progressRoot.innerHTML = '';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Media metadata readers                                              */
+  /* ------------------------------------------------------------------ */
+  function readImageSize(blob) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(blob);
+      var img = new Image();
+      var done = false;
+      var timer = setTimeout(function () { finish(null); }, 4000);
+      function finish(res) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+        resolve(res);
+      }
+      img.onload = function () { finish({ w: img.naturalWidth || 0, h: img.naturalHeight || 0 }); };
+      img.onerror = function () { finish(null); };
+      img.src = url;
+    });
+  }
+
+  function readVideoMeta(blob) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(blob);
+      var v = document.createElement('video');
+      var done = false;
+      var timer = setTimeout(function () { finish(null); }, 4000);
+      function finish(res) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { v.removeAttribute('src'); v.load(); } catch (e) {}
+        URL.revokeObjectURL(url);
+        resolve(res);
+      }
+      v.preload = 'metadata';
+      v.muted = true;
+      v.addEventListener('loadedmetadata', function () {
+        finish({ duration: isFinite(v.duration) ? v.duration : 0, width: v.videoWidth || 0, height: v.videoHeight || 0 });
+      });
+      v.addEventListener('error', function () { finish(null); });
+      v.src = url;
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Import                                                              */
+  /* ------------------------------------------------------------------ */
+  function toast(message, actionLabel, actionFn, duration) {
+    var root = $('#toast-root');
+    var el = document.createElement('div');
+    el.className = 'toast';
+    el.innerHTML = '<span class="toast-text"></span>' + (actionLabel ? '<button class="toast-action" type="button"></button>' : '');
+    el.querySelector('.toast-text').textContent = message;
+    function dismiss() {
+      if (!el.parentNode) return;
+      el.classList.add('out');
+      setTimeout(function () { el.remove(); }, 210);
+    }
+    if (actionLabel) {
+      var btn = el.querySelector('.toast-action');
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', function () { dismiss(); if (actionFn) actionFn(); });
+    }
+    root.appendChild(el);
+    while (root.children.length > 3) root.firstElementChild.remove();
+    setTimeout(dismiss, duration || 3200);
+  }
+
+  async function processFiles(entries) {
+    if (!entries.length) { toast('No photos or videos found'); return; }
+    State.cancelImport = false;
+    showProgress('Adding media', '0 of ' + entries.length, false);
+    var existing = new Set(State.items.map(function (i) { return i.id; }));
+    var addedCount = 0, skipped = 0, unsupported = 0, failed = 0;
+    var pending = [];
+    var lastYield = performance.now();
+    var accepted = entries.length;
+
+    function flush() {
+      if (!pending.length) return Promise.resolve();
+      var batch = pending.splice(0, pending.length);
+      return Store.putItems(batch);
+    }
+
+    for (var idx = 0; idx < entries.length; idx++) {
+      if (State.cancelImport) break;
+      var ent = entries[idx];
+      var file = ent.file;
+      var kind = Media.kindFromName(file.name, file.type);
+      if (!kind) { unsupported++; continue; }
+      var album = ent.album || 'Imports';
+      var id = Media.hash([file.name, file.size, file.lastModified, album].join('|'));
+      if (existing.has(id) || State.byId.has(id)) { skipped++; continue; }
+      existing.add(id);
+      var now = Date.now();
+      var item = {
+        id: id,
+        name: file.name,
+        kind: kind,
+        mime: Media.mimeFromName(file.name, file.type),
+        size: file.size,
+        date: file.lastModified || now,
+        album: album,
+        favorite: false,
+        trashedAt: null,
+        addedAt: now,
+        source: ent.source || 'import',
+        blob: file,
+        width: 0, height: 0, duration: 0,
+        rootId: ent.rootId || null,
+        relPath: ent.relPath || file.name
+      };
+      try {
+        if (kind === 'image') {
+          var dims = await readImageSize(file);
+          if (dims) { item.width = dims.w; item.height = dims.h; }
+        } else {
+          var vm = await readVideoMeta(file);
+          if (vm) { item.duration = vm.duration || 0; item.width = vm.width || 0; item.height = vm.height || 0; }
+        }
+      } catch (err) { /* keep item even if metadata fails */ }
+      pending.push(item);
+      State.byId.set(item.id, item);
+      State.items.push(item);
+      addedCount++;
+      if (pending.length >= 10) await flush();
+      if (performance.now() - lastYield > 36) {
+        updateProgress(idx + 1, accepted, file.name);
+        await nextFrame();
+        lastYield = performance.now();
+      }
+    }
+    await flush();
+    hideProgress();
+    State.byId = new Map();
+    State.items.forEach(function (it) { State.byId.set(it.id, it); });
+    renderAll(false);
+    if (State.viewer) { /* viewer stays as-is */ }
+
+    if (State.cancelImport) {
+      toast('Import stopped — ' + addedCount + ' item' + (addedCount === 1 ? '' : 's') + ' added');
+    } else if (addedCount) {
+      var tail = skipped ? ' · ' + skipped + ' duplicate' + (skipped === 1 ? '' : 's') + ' skipped' : '';
+      toast(addedCount + ' item' + (addedCount === 1 ? '' : 's') + ' added' + tail);
+    } else if (skipped) {
+      toast('Already in your gallery — ' + skipped + ' duplicate' + (skipped === 1 ? '' : 's') + ' skipped');
+    } else {
+      toast('No new photos or videos found');
+    }
+  }
+
+  function excludedSet() {
+    var set = new Set();
+    (State.settings.excludeFolders || []).forEach(function (name) { set.add(String(name).toLowerCase()); });
+    return set;
+  }
+
+  async function scanHandleFiles(dirHandle, rootId) {
+    var files = [];
+    var excluded = excludedSet();
+    State.cancelImport = false;
+    showProgress('Scanning folder', dirHandle.name || '', true);
+
+    async function walk(handle, relParts) {
+      if (State.cancelImport) return;
+      var album = relParts.length ? relParts[relParts.length - 1] : (dirHandle.name || 'Imports');
+      var relPrefix = relParts.join('/').toLowerCase();
+      if (excluded.has(album.toLowerCase()) || (relPrefix && excluded.has(relPrefix))) return;
+      var entries = [];
+      try {
+        for await (var pair of handle.entries()) entries.push(pair);
+      } catch (err) { return; }
+      entries.sort(function (a, b) { return a[0].localeCompare(b[0]); });
+      for (var i = 0; i < entries.length; i++) {
+        if (State.cancelImport) return;
+        var name = entries[i][0];
+        var entry = entries[i][1];
+        if (!name || name.charAt(0) === '.') continue;
+        if (entry.kind === 'directory') {
+          if (excluded.has(name.toLowerCase())) continue;
+          await walk(entry, relParts.concat(name));
+        } else if (entry.kind === 'file') {
+          var kind = Media.kindFromName(name, '');
+          if (!kind) continue;
+          try {
+            var file = await entry.getFile();
+            if (!Media.kindFromName(file.name, file.type)) continue;
+            files.push({ file: file, album: album, relPath: relParts.concat(file.name).join('/'), rootId: rootId || null, source: 'folder' });
+            if (files.length % 6 === 0) {
+              setProgressDetail(files.length + ' files found…');
+              await nextFrame();
+            }
+          } catch (err) { /* unreadable file */ }
+        }
+      }
+    }
+
+    try {
+      await walk(dirHandle, []);
+    } catch (err) { console.warn('Folder scan failed', err); }
+
+    if (State.cancelImport) { hideProgress(); State.cancelImport = false; toast('Scan cancelled'); return []; }
+    return files;
+  }
+
+  async function importDirectoryHandle(dirHandle, opts) {
+    opts = opts || {};
+    var rootId = opts.rootId || null;
+    if (!rootId) {
+      rootId = Media.hash('root|' + dirHandle.name + '|' + Date.now());
+      try {
+        await Store.putRoot({ id: rootId, name: dirHandle.name, handle: dirHandle, addedAt: Date.now() });
+        State.roots = await Store.getRoots();
+      } catch (err) { /* handle may not be persistable; still import */ }
+    }
+    var files = await scanHandleFiles(dirHandle, rootId);
+    if (!files.length) {
+      hideProgress();
+      if (!State.cancelImport) toast('No photos or videos found in this folder');
+      State.cancelImport = false;
+      return;
+    }
+    if (State.cancelImport) { hideProgress(); State.cancelImport = false; return; }
+    await processFiles(files);
+  }
+
+  async function chooseFolder() {
+    if (typeof window.showDirectoryPicker === 'function') {
+      try {
+        var handle = await window.showDirectoryPicker({ id: 'gallery-media', mode: 'read' });
+        await importDirectoryHandle(handle, {});
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        /* SecurityError / NotSupportedError / TypeError → use the input fallback below */
+      }
+    }
+    var input = $('#folder-picker');
+    input.value = '';
+    input.click();
+  }
+
+  async function handleFolderInput(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var excluded = excludedSet();
+    var entries = [];
+    files.forEach(function (file) {
+      var rel = file.webkitRelativePath || file.name;
+      var parts = rel.split('/').filter(Boolean);
+      var dirs = parts.slice(0, -1);
+      var blocked = dirs.some(function (d) { return d.charAt(0) === '.' || excluded.has(d.toLowerCase()); });
+      if (blocked) return;
+      if (!Media.kindFromName(file.name, file.type)) return;
+      var album = dirs.length >= 2 ? dirs[dirs.length - 1] : (dirs[0] || 'Imports');
+      entries.push({ file: file, album: album, relPath: rel, source: 'folder' });
+    });
+    await processFiles(entries);
+  }
+
+  async function handleFileInput(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var entries = [];
+    files.forEach(function (file) {
+      if (!Media.kindFromName(file.name, file.type)) return;
+      entries.push({ file: file, album: 'Imports', relPath: file.name, source: 'import' });
+    });
+    await processFiles(entries);
+  }
+
+  function openCamera() {
+    var input = $('#camera-picker');
+    input.value = '';
+    input.click();
+  }
+
+  async function handleCameraInput(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var entries = [];
+    files.forEach(function (file) {
+      var now = Date.now();
+      var extMatch = /\.([a-z0-9]+)$/i.exec(file.name || '');
+      var ext = extMatch ? '.' + extMatch[1].toLowerCase() : (file.type === 'image/png' ? '.png' : '.jpg');
+      var d = new Date(now);
+      var stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '_' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0') + String(d.getSeconds()).padStart(2, '0');
+      var name = 'IMG_' + stamp + ext;
+      var wrapped;
+      try { wrapped = new File([file], name, { type: file.type || 'image/jpeg', lastModified: now }); }
+      catch (err) { wrapped = file; }
+      entries.push({ file: wrapped, album: 'Camera', relPath: name, source: 'camera' });
+    });
+    await processFiles(entries);
+  }
+
+  async function rescanRoots() {
+    var roots = State.roots || [];
+    if (!roots.length) { toast('No saved folders to rescan. Choose a folder first.'); return; }
+    var any = false;
+    for (var i = 0; i < roots.length; i++) {
+      var root = roots[i];
+      if (!root.handle) continue;
+      try {
+        if (root.handle.queryPermission) {
+          var perm = await root.handle.queryPermission({ mode: 'read' });
+          if (perm !== 'granted' && root.handle.requestPermission) perm = await root.handle.requestPermission({ mode: 'read' });
+          if (perm !== 'granted') continue;
+        }
+        any = true;
+        await importDirectoryHandle(root.handle, { rootId: root.id });
+      } catch (err) { console.warn('Rescan failed', err); }
+    }
+    if (!any) toast('Saved folders need permission again. Choose the folder to re-add it.');
+  }
+
+  async function handleDrop(dataTransfer) {
+    if (!dataTransfer) return;
+    var items = dataTransfer.items ? Array.prototype.slice.call(dataTransfer.items) : [];
+    var entries = [];
+    var excluded = excludedSet();
+    var rootHandle = null;
+    var rootId = Media.hash('root|drop|' + Date.now());
+
+    async function walkEntry(entry, relParts) {
+      if (!entry) return;
+      if (entry.isFile) {
+        var file = await new Promise(function (resolve) { entry.file(resolve, function () { resolve(null); }); });
+        if (!file || !Media.kindFromName(file.name, file.type)) return;
+        var album = relParts.length ? relParts[relParts.length - 1] : 'Imports';
+        if (excluded.has(album.toLowerCase())) return;
+        entries.push({ file: file, album: album, relPath: relParts.concat(file.name).join('/'), source: 'folder', rootId: rootHandle ? rootId : null });
+        return;
+      }
+      if (entry.isDirectory) {
+        if (entry.name.charAt(0) === '.' || excluded.has(entry.name.toLowerCase())) return;
+        var reader = entry.createReader();
+        var all = [];
+        await new Promise(function (resolve) {
+          function readBatch() {
+            reader.readEntries(function (batch) {
+              if (!batch.length) { resolve(); return; }
+              all = all.concat(Array.prototype.slice.call(batch));
+              readBatch();
+            }, function () { resolve(); });
+          }
+          readBatch();
+        });
+        for (var i = 0; i < all.length; i++) await walkEntry(all[i], relParts.concat(entry.name));
+      }
+    }
+
+    var gotEntries = false;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it.kind !== 'file') continue;
+      var entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+      if (entry) { gotEntries = true; await walkEntry(entry, []); }
+    }
+    if (!gotEntries && dataTransfer.files) {
+      Array.prototype.slice.call(dataTransfer.files).forEach(function (file) {
+        if (!Media.kindFromName(file.name, file.type)) return;
+        entries.push({ file: file, album: 'Imports', relPath: file.name, source: 'import' });
+      });
+    }
+    if (!entries.length) { toast('No photos or videos found'); return; }
+    /* Drop of directories creates a virtual album grouping without persisted handles. */
+    await processFiles(entries);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Trash & permanent delete                                            */
+  /* ------------------------------------------------------------------ */
+  async function trashItems(ids, opts) {
+    opts = opts || {};
+    if (!ids.length) return 0;
+    if (!State.settings.trashEnabled) {
+      var doDelete = async function () {
+        await permanentlyDelete(ids);
+        renderAll();
+        toast(ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' deleted');
+      };
+      if (opts.confirm === false) { await doDelete(); return ids.length; }
+      confirmSheet({
+        title: 'Delete permanently?',
+        message: ids.length === 1 ? 'This item will be permanently deleted. This cannot be undone.' : ids.length + ' items will be permanently deleted. This cannot be undone.',
+        confirmLabel: 'Delete',
+        danger: true,
+        onConfirm: doDelete
+      });
+      return 0;
+    }
+    var now = Date.now();
+    var updates = [];
+    ids.forEach(function (id) {
+      var it = State.byId.get(id);
+      if (it && !it.trashedAt) { it.trashedAt = now; updates.push(it); }
+    });
+    if (!updates.length) return 0;
+    await Store.putItems(updates);
+    if (!opts.silent) {
+      var undoIds = updates.map(function (it) { return it.id; });
+      toast(updates.length + ' item' + (updates.length === 1 ? '' : 's') + ' moved to Trash', 'Undo', function () { restoreItems(undoIds); });
+    }
+    return updates.length;
+  }
+
+  async function restoreItems(ids) {
+    if (!ids || !ids.length) return 0;
+    var updates = [];
+    ids.forEach(function (id) {
+      var it = State.byId.get(id);
+      if (it && it.trashedAt) { it.trashedAt = null; updates.push(it); }
+    });
+    if (!updates.length) return 0;
+    await Store.putItems(updates);
+    renderAll();
+    toast(updates.length + ' item' + (updates.length === 1 ? '' : 's') + ' restored');
+    return updates.length;
+  }
+
+  async function permanentlyDelete(ids) {
+    if (!ids || !ids.length) return 0;
+    await Store.deleteItems(ids);
+    ids.forEach(function (id) {
+      revokeUrl('f:' + id);
+      revokeUrl('t:' + id);
+      State.byId.delete(id);
+    });
+    var set = new Set(ids);
+    State.items = State.items.filter(function (i) { return !set.has(i.id); });
+    return ids.length;
+  }
+
+  async function purgeExpiredTrash() {
+    var days = Number(State.settings.trashRetentionDays) || 10;
+    var cutoff = Date.now() - days * 86400000;
+    var expired = trashedItems().filter(function (i) { return i.trashedAt && i.trashedAt < cutoff; }).map(function (i) { return i.id; });
+    if (!expired.length) return;
+    await permanentlyDelete(expired);
+    if (State.viewer) {
+      State.viewer.list = State.viewer.list.filter(function (id) { return State.byId.has(id); });
+      if (!State.viewer.list.length) closeViewer();
+      else { if (State.viewer.index >= State.viewer.list.length) State.viewer.index = 0; }
+    }
+    if (State.selection) {
+      expired.forEach(function (id) { State.selection.ids.delete(id); });
+    }
+    renderAll();
+    toast(expired.length + ' expired trash item' + (expired.length === 1 ? ' was' : 's were') + ' removed');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Sheets & dialogs                                                    */
+  /* ------------------------------------------------------------------ */
+  var sheetCloseTimer = null;
+  function openSheet(opts) {
+    var root = sheetRoot;
+    if (sheetCloseTimer) { clearTimeout(sheetCloseTimer); sheetCloseTimer = null; }
+    var wasOpen = root.classList.contains('open') && !root.hidden;
+    root.hidden = false;
+    root.innerHTML = '<div class="sheet-scrim" data-action="close-sheet"></div>' +
+      '<div class="sheet-panel" role="dialog" aria-modal="true" aria-label="' + esc(opts.title || 'Options') + '">' +
+        '<div class="sheet-handle"></div>' +
+        (opts.title ? '<h2 class="sheet-title">' + escHtml(opts.title) + '</h2>' : '') +
+        (opts.subtitle ? '<p class="sheet-subtitle">' + opts.subtitle + '</p>' : '') +
+        (opts.body ? '<div class="sheet-body">' + opts.body + '</div>' : '') +
+        (opts.actions ? '<div class="sheet-actions">' + opts.actions + '</div>' : '') +
+      '</div>';
+    State.sheet = {};
+    root.classList.remove('open');
+    void root.offsetWidth;
+    if (wasOpen) root.classList.add('open');
+    else requestAnimationFrame(function () { if (State.sheet) root.classList.add('open'); });
+  }
+
+  function closeSheet() {
+    if (!State.sheet) return;
+    State.sheet = null;
+    sheetRoot.classList.remove('open');
+    if (sheetCloseTimer) clearTimeout(sheetCloseTimer);
+    sheetCloseTimer = setTimeout(function () {
+      sheetCloseTimer = null;
+      if (!sheetRoot.classList.contains('open')) { sheetRoot.hidden = true; sheetRoot.innerHTML = ''; }
+    }, 230);
+  }
+
+  function confirmSheet(opts) {
+    openSheet({
+      title: opts.title,
+      subtitle: escHtml(opts.message || ''),
+      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">' + escHtml(opts.cancelLabel || 'Cancel') + '</button>' +
+        '<button class="sheet-btn ' + (opts.danger ? 'danger' : 'filled') + '" type="button" data-action="sheet-confirm">' + escHtml(opts.confirmLabel || 'OK') + '</button>'
+    });
+    State.sheet.onConfirm = opts.onConfirm;
+  }
+
+  function menuBtn(value, iconHtml, label, desc, cls) {
+    return '<button class="opt-btn' + (cls ? ' ' + cls : '') + '" type="button" data-action="menu-pick" data-value="' + esc(value) + '">' +
+      '<span class="menu-ico">' + iconHtml + '</span>' +
+      '<span class="opt-label">' + escHtml(label) + (desc ? '<span class="opt-desc">' + escHtml(desc) + '</span>' : '') + '</span>' +
+      '</button>';
+  }
+
+  function sortLabel(v) {
+    for (var i = 0; i < SORT_OPTIONS.length; i++) if (SORT_OPTIONS[i].value === v) return SORT_OPTIONS[i].label;
+    return SORT_OPTIONS[0].label;
+  }
+
+  function openOptionSheet(key, title, options) {
+    var cur = String(State.settings[key]);
+    var body = options.map(function (o) {
+      var sel = String(o.value) === cur;
+      return '<button class="opt-btn' + (sel ? ' selected' : '') + '" type="button" data-action="sheet-option" data-value="' + esc(o.value) + '">' +
+        '<span class="opt-label">' + escHtml(o.label) + (o.desc ? '<span class="opt-desc">' + escHtml(o.desc) + '</span>' : '') + '</span>' +
+        '<span class="opt-check mi">check</span>' +
+        '</button>';
+    }).join('');
+    openSheet({ title: title, body: body });
+    State.sheet.onPick = async function (val) {
+      if (key === 'trashRetentionDays' || key === 'slideshowInterval') State.settings[key] = Number(val) || State.settings[key];
+      else State.settings[key] = val;
+      await commitSettings();
+      if (key === 'themeMode') applyTheme();
+      if (key === 'trashRetentionDays') await purgeExpiredTrash();
+      renderAll();
+    };
+  }
+
+  function openSortSheet() {
+    openOptionSheet('defaultSort', 'Sort by', SORT_OPTIONS);
+  }
+
+  function openColorSheet() {
+    var cur = currentThemeColor().bright.toLowerCase();
+    var body = '<div class="color-grid">' + THEME_COLORS.map(function (c) {
+      var sel = c.bright.toLowerCase() === cur;
+      return '<button class="swatch' + (sel ? ' selected' : '') + '" type="button" data-action="pick-color" data-color="' + c.bright + '" style="background:' + c.bright + ';color:' + c.bright + '" aria-label="' + esc(c.name) + '">' + mi('check') + '</button>';
+    }).join('') + '</div>';
+    openSheet({ title: 'Theme Color', subtitle: 'Choose an accent color for buttons, switches, and highlights.', body: body });
+    State.sheet.onPick = async function (val) {
+      State.settings.themeColor = val;
+      await commitSettings();
+      applyTheme();
+      renderAll();
+    };
+  }
+
+  function openMainMenu() {
+    var tab = State.route.tab;
+    var body = '';
+    if (tab === 'photos' || tab === 'videos') body += menuBtn('select', mi('check_box_outline_blank'), 'Select', 'Choose multiple items');
+    body += menuBtn('sort', mi('sort'), tab === 'albums' ? 'Sort albums' : 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort));
+    body += menuBtn('choose-folder', mi('folder_open'), 'Choose folder', 'Scan a folder and its subfolders');
+    body += menuBtn('pick-files', mi('add_photo_alternate'), 'Select files', 'Add photos and videos from this device');
+    if (State.roots.length) body += menuBtn('rescan', mi('refresh'), 'Rescan saved folders', State.roots.length + ' saved folder' + (State.roots.length === 1 ? '' : 's'));
+    body += menuBtn('help', mi('help'), 'Help & tips', 'How to use Gallery');
+    openSheet({ title: tab === 'albums' ? 'Albums' : (tab === 'videos' ? 'Videos' : 'Photos'), body: body });
+    State.sheet.onMenuPick = async function (val) {
+      if (val === 'select') enterSelection([], 'media');
+      else if (val === 'sort') openSortSheet();
+      else if (val === 'choose-folder') chooseFolder();
+      else if (val === 'pick-files') pickFiles();
+      else if (val === 'rescan') rescanRoots();
+      else if (val === 'help') openHelp();
+    };
+  }
+
+  function openAlbumMenu() {
+    var name = State.route.album;
+    var pinned = (State.settings.pinnedAlbums || []).indexOf(name) !== -1;
+    var count = liveItems().filter(function (i) { return i.album === name; }).length;
+    var body = menuBtn('select', mi('check_box_outline_blank'), 'Select items', 'Choose multiple items to share or delete') +
+      menuBtn('sort', mi('sort'), 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort)) +
+      menuBtn('pin', mi('keep'), pinned ? 'Unpin from top' : 'Pin to top', pinned ? 'Show with recent albums' : 'Keep this album at the top of Albums') +
+      menuBtn('delete', mi('delete_outline'), 'Delete album', 'Move all ' + count + ' item' + (count === 1 ? '' : 's') + ' to Trash', 'danger');
+    openSheet({ title: name, body: body });
+    State.sheet.onMenuPick = async function (val) {
+      if (val === 'select') enterSelection([], 'media');
+      else if (val === 'sort') openSortSheet();
+      else if (val === 'pin') {
+        var pins = State.settings.pinnedAlbums || [];
+        if (pinned) pins = pins.filter(function (p) { return p !== name; });
+        else pins = [name].concat(pins);
+        State.settings.pinnedAlbums = pins;
+        await commitSettings();
+        renderAll();
+        toast(pinned ? 'Album unpinned' : 'Album pinned to top');
+      } else if (val === 'delete') {
+        var ids = liveItems().filter(function (i) { return i.album === name; }).map(function (i) { return i.id; });
+        if (!ids.length) return;
+        confirmSheet({
+          title: 'Delete album?',
+          message: 'All ' + ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' in “' + name + '” will be moved to Trash.',
+          confirmLabel: 'Delete',
+          danger: true,
+          onConfirm: async function () {
+            var moved = await trashItems(ids, { silent: true });
+            if (moved) { goBackToTabs(); toast('Album moved to Trash'); }
+          }
+        });
+      }
+    };
+  }
+
+  function openTrashMenu() {
+    var items = trashedItems();
+    var body = '';
+    if (items.length) {
+      body += menuBtn('select-all', mi('select_all'), 'Select all items', items.length + ' item' + (items.length === 1 ? '' : 's') + ' in Trash');
+      body += menuBtn('restore-all', mi('restore_from_trash'), 'Restore all', 'Move everything back to your gallery');
+      body += menuBtn('empty', mi('delete_forever'), 'Empty Trash', 'Permanently delete all trashed items', 'danger');
+    }
+    body += menuBtn('help', mi('help'), 'Help & tips', 'How Trash and retention work');
+    openSheet({ title: 'Trash', body: body });
+    State.sheet.onMenuPick = async function (val) {
+      if (val === 'select-all') { enterSelection(currentVisibleItems().map(function (i) { return i.id; }), 'trash'); }
+      else if (val === 'restore-all') { await restoreItems(trashedItems().map(function (i) { return i.id; })); }
+      else if (val === 'empty') { confirmEmptyTrash(); }
+      else if (val === 'help') openHelp();
+    };
+  }
+
+  function confirmEmptyTrash() {
+    var ids = trashedItems().map(function (i) { return i.id; });
+    if (!ids.length) { toast('Trash is already empty'); return; }
+    confirmSheet({
+      title: 'Empty Trash?',
+      message: 'Permanently delete ' + ids.length + ' item' + (ids.length === 1 ? '' : 's') + '? This cannot be undone.',
+      confirmLabel: 'Delete all',
+      danger: true,
+      onConfirm: async function () {
+        await permanentlyDelete(ids);
+        if (State.viewer) {
+          State.viewer.list = State.viewer.list.filter(function (id) { return State.byId.has(id); });
+          if (!State.viewer.list.length) closeViewer();
+        }
+        if (State.selection) { State.selection.ids.clear(); }
+        renderAll();
+        toast('Trash emptied');
+      }
+    });
+  }
+
+  function openExcludeSheet() {
+    var counts = new Map();
+    State.items.forEach(function (i) { counts.set(i.album, (counts.get(i.album) || 0) + 1); });
+    var names = Array.from(counts.keys()).sort(function (a, b) { return a.localeCompare(b, undefined, { sensitivity: 'base' }); });
+    var temp = new Set(State.settings.excludeFolders || []);
+    openSheet({
+      title: 'Exclude Folders',
+      subtitle: 'Folders you select will be skipped on future scans. Items already imported from them are moved to Trash.',
+      body: '<div class="folder-list" id="folder-list"></div>',
+      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button>' +
+        '<button class="sheet-btn filled" type="button" data-action="exclude-save">Save</button>'
+    });
+    State.sheet.tempExclude = temp;
+    State.sheet.renderFolders = function () {
+      var host = $('#folder-list');
+      if (!host) return;
+      if (!names.length) { host.innerHTML = '<p class="sheet-subtitle" style="padding-top:4px">No folders have been added yet. Add media first, then choose folders to skip here.</p>'; return; }
+      host.innerHTML = names.map(function (name) {
+        var checked = temp.has(name);
+        return '<button class="folder-opt' + (checked ? ' checked' : '') + '" type="button" data-action="folder-toggle" data-folder="' + esc(name) + '">' +
+          '<span class="folder-name">' + escHtml(name) + '</span>' +
+          '<span class="folder-count">' + (counts.get(name) || 0) + ' item' + (counts.get(name) === 1 ? '' : 's') + '</span>' +
+          '<span class="check-box">' + mi('check') + '</span>' +
+          '</button>';
+      }).join('');
+    };
+    State.sheet.renderFolders();
+    State.sheet.onSaveExclude = async function () {
+      var prev = new Set(State.settings.excludeFolders || []);
+      var next = Array.from(temp);
+      State.settings.excludeFolders = next;
+      await commitSettings();
+      var newly = next.filter(function (n) { return !prev.has(n); });
+      var ids = liveItems().filter(function (i) { return newly.indexOf(i.album) !== -1; }).map(function (i) { return i.id; });
+      if (ids.length) {
+        await trashItems(ids, { silent: true });
+        toast(ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' in excluded folders moved to Trash');
+      } else {
+        toast('Excluded folders updated');
+      }
+      renderAll();
+    };
+  }
+
+  async function openClearCache() {
+    var stats = await Store.thumbStats();
+    var label = Media.formatCacheSize(stats.size);
+    confirmSheet({
+      title: 'Clear cache?',
+      message: stats.count
+        ? 'This removes ' + stats.count + ' cached preview' + (stats.count === 1 ? '' : 's') + ' (' + label + '). Your photos and videos will not be deleted; previews are rebuilt as needed.'
+        : 'There are no cached previews to remove right now.',
+      confirmLabel: stats.count ? 'Clear' : 'OK',
+      danger: false,
+      onConfirm: async function () {
+        if (stats.count) {
+          revokeAllUrls('t:');
+          await Store.clearThumbs();
+          State.cache = { count: 0, size: 0 };
+          document.querySelectorAll('[data-media-id]').forEach(function (el) {
+            el.classList.remove('is-loaded', 'is-broken');
+            el.dataset.loaded = ''; el.dataset.loading = '';
+            Array.prototype.slice.call(el.querySelectorAll('.tile-el')).forEach(function (c) { c.remove(); });
+          });
+          renderAll(true);
+          toast('Cache cleared');
+        }
+      }
+    });
+  }
+
+  function openPrivacy() {
+    var sections = [
+      ['Your media stays on your device', 'Gallery reads the photos and videos you choose directly from your device or browser storage. Nothing is uploaded, synced, or shared with anyone. There are no accounts and no analytics.'],
+      ['Local storage', 'Your settings, album pins, playback progress, and preview thumbnails are saved in your browser’s local storage on this device. Clearing site data or uninstalling the app removes them.'],
+      ['Permissions', 'Folder access is used only to list and display media files you explicitly pick. Camera access is used only when you tap the camera button to take a photo.'],
+      ['No ads, no tracking', 'Gallery contains no advertising SDKs, trackers, or third-party network requests. The app works fully offline.'],
+      ['Your choices', 'You can remove saved folders from your browser’s site settings, clear cached previews in Settings, or empty Trash at any time.']
+    ];
+    openSheet({
+      title: 'Privacy Policy',
+      subtitle: 'Effective December 2026 · Gallery v6.0.10',
+      body: '<div class="help-list">' + sections.map(function (s) {
+        return '<div class="help-item"><p class="help-q">' + escHtml(s[0]) + '</p><p class="help-a">' + escHtml(s[1]) + '</p></div>';
+      }).join('') + '</div>',
+      actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
+    });
+  }
+
+  function openAbout() {
+    openSheet({
+      title: 'App Version',
+      subtitle: 'Gallery v6.0.10',
+      body: '<div class="info-list">' +
+        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v6.0.10</span></div>' +
+        '<div class="info-row"><span class="info-label">Build</span><span class="info-value">Offline web edition</span></div>' +
+        '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
+        '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
+        '</div>',
+      actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
+    });
+  }
+
+  function openRate() {
+    var captions = ['Tap a star to rate', 'We can do better — tell us what to improve.', 'Thanks for your feedback.', 'Thanks! Tell us how to make Gallery better.', 'Great! Tell us what you like.', 'Thank you for loving Gallery!'];
+    openSheet({
+      title: 'Rate Us',
+      subtitle: 'How has your experience with Gallery been?',
+      body: '<div class="rate-stars">' + [1, 2, 3, 4, 5].map(function (n) {
+        return '<button class="rate-star" type="button" data-action="rate-star" data-star="' + n + '" aria-label="' + n + ' star' + (n > 1 ? 's' : '') + '">' + mi('star') + '</button>';
+      }).join('') + '</div><p class="rate-caption" id="rate-caption">' + captions[0] + '</p>',
+      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Not now</button><button class="sheet-btn filled" type="button" data-action="rate-send" disabled>Send feedback</button>'
+    });
+    State.sheet.rating = 0;
+    State.sheet.onStar = function (n) {
+      State.sheet.rating = n;
+      $$('.rate-star').forEach(function (b) { b.classList.toggle('on', Number(b.dataset.star) <= n); });
+      var cap = $('#rate-caption'); if (cap) cap.textContent = captions[n] || '';
+      var send = $('[data-action="rate-send"]'); if (send) send.disabled = false;
+    };
+    State.sheet.onSend = function () {
+      var n = State.sheet.rating || 0;
+      closeSheet();
+      openFeedback(n >= 4 ? 'I rated Gallery ' + n + ' stars. ' : 'I rated Gallery ' + n + ' stars. ');
+    };
+  }
+
+  function openFeedback(prefill) {
+    openSheet({
+      title: 'Feedback',
+      subtitle: 'Tell us what you love, what is missing, or what could be better. Your message stays on this device.',
+      body: '<textarea id="feedback-text" class="sheet-textarea" placeholder="Write your feedback…" maxlength="2000">' + escHtml(prefill || '') + '</textarea>',
+      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button><button class="sheet-btn filled" type="button" data-action="feedback-send">Send</button>'
+    });
+    State.sheet.onSendFeedback = function () {
+      var ta = $('#feedback-text');
+      var text = ta ? ta.value.trim() : '';
+      if (!text) { toast('Please write a message first'); return false; }
+      closeSheet();
+      toast('Thanks for your feedback!');
+      return true;
+    };
+  }
+
+  function openHelp() {
+    var faqs = [
+      ['How do I add my photos and videos?', 'Open Photos or Albums and tap Choose folder or Select files. Nothing is uploaded — your media stays on this device. You can also drag and drop files or folders onto the window, or tap the camera icon to take a photo.'],
+      ['Why are some files missing?', 'Gallery shows image and video formats your browser can decode. Formats such as HEIC, RAW, or unusual codecs may be skipped. Duplicate files are added only once.'],
+      ['How does Trash work?', 'Deleted items are kept in Trash for the retention period set in Settings, then removed automatically. Open Trash from Settings to restore items or delete them forever.'],
+      ['How do I pin an album?', 'Press and hold an album in Albums, then choose Pin to top. Pinned albums stay ahead of the rest.'],
+      ['How do I start a slideshow?', 'Open any photo and tap Slideshow. Change the interval, transition, and random play in Settings. Tap the screen to stop a slideshow.'],
+      ['How do I use the viewer?', 'Swipe left or right to move between items, pinch or double-tap to zoom, and swipe down to close. Videos keep their last playback position when Remember the last playback progress is on.'],
+      ['Where is my data stored?', 'Everything — media, previews, and settings — is stored locally in your browser on this device. Gallery has no servers, no accounts, and no ads.']
+    ];
+    openSheet({
+      title: 'Help & Tips',
+      body: '<div class="help-list">' + faqs.map(function (f) {
+        return '<div class="help-item"><p class="help-q">' + escHtml(f[0]) + '</p><p class="help-a">' + escHtml(f[1]) + '</p></div>';
+      }).join('') + '</div>',
+      actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
+    });
+  }
+
+  function openAdFree() {
+    openSheet({
+      title: '',
+      body: '<div class="vip-hero">' +
+          '<div class="vip-crown-wrap">' + Icons.crownVip() + '</div>' +
+          '<h2 class="vip-title">Ad-Free Experience</h2>' +
+          '<p class="vip-desc">Gallery is completely free and open source. There are no ads, no trackers, and no subscriptions — nothing to buy or unlock.</p>' +
+        '</div>' +
+        '<div class="vip-list">' +
+          '<div class="vip-item">' + mi('check_circle') + '<span>No banner ads or pop-ups</span></div>' +
+          '<div class="vip-item">' + mi('check_circle') + '<span>No tracking or personalized advertising</span></div>' +
+          '<div class="vip-item">' + mi('check_circle') + '<span>All gallery features included forever</span></div>' +
+        '</div>',
+      actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
+    });
+  }
+
+  function openDetails(item) {
+    if (!item) return;
+    var rows = [
+      ['Name', item.name],
+      ['Album', item.album],
+      ['Type', item.kind === 'video' ? 'Video' : 'Image'],
+      ['Format', (item.mime || '').split('/').pop().toUpperCase() || '—'],
+      ['Size', Media.formatBytes(item.size)]
+    ];
+    if (item.width && item.height) rows.push(['Dimensions', item.width + ' × ' + item.height + ' px']);
+    if (item.kind === 'video') rows.push(['Duration', Media.formatDuration(item.duration || 0)]);
+    rows.push(['Date', formatDateTime(item.date)]);
+    if (item.relPath) rows.push(['Path', item.relPath]);
+    rows.push(['Favorite', item.favorite ? 'Yes' : 'No']);
+    openSheet({
+      title: 'Details',
+      body: '<div class="info-list">' + rows.map(function (r) {
+        return '<div class="info-row"><span class="info-label">' + r[0] + '</span><span class="info-value">' + escHtml(r[1]) + '</span></div>';
+      }).join('') + '</div>',
+      actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Settings handlers                                                   */
+  /* ------------------------------------------------------------------ */
+  async function onSettingToggle(key) {
+    var s = State.settings;
+    if (key === 'trashEnabled' && s.trashEnabled) {
+      confirmSheet({
+        title: 'Turn off Trash?',
+        message: 'Deleted items will be permanently removed instead of being kept in Trash.',
+        confirmLabel: 'Turn off',
+        danger: true,
+        onConfirm: async function () {
+          s.trashEnabled = false;
+          await commitSettings();
+          renderAll();
+        }
+      });
+      return;
+    }
+    s[key] = !s[key];
+    if (key === 'rememberProgress' && !s.rememberProgress) s.videoProgress = {};
+    if (key === 'cachePreviews' && !s.cachePreviews) {
+      /* stop generating new previews; existing cache remains until Clear cache */
+    }
+    await commitSettings();
+    if (key === 'maxBrightness' && viewerEl) viewerEl.classList.toggle('max-brightness', !!s.maxBrightness);
+    renderAll();
+  }
+
+  function openSetting(key) {
+    var s = State.settings;
+    switch (key) {
+      case 'themeMode':
+        return openOptionSheet('themeMode', 'Theme Mode', [
+          { value: 'dark', label: 'Dark' },
+          { value: 'light', label: 'Light' },
+          { value: 'system', label: 'System default', desc: 'Follow your device appearance' }
+        ]);
+      case 'themeColor':
+        return openColorSheet();
+      case 'trashRetentionDays':
+        return openOptionSheet('trashRetentionDays', 'Trash File Retention Period', [1, 3, 7, 10, 30, 60].map(function (n) {
+          return { value: String(n), label: n === 1 ? '1 day' : n + ' days', desc: n === 10 ? 'Default' : '' };
+        }));
+      case 'fileConflict':
+        return openOptionSheet('fileConflict', 'File already exists when copying/moving', [
+          { value: 'keep_both', label: 'Keep both', desc: 'Keep both files without replacing anything' },
+          { value: 'replace', label: 'Replace', desc: 'Overwrite the existing file' },
+          { value: 'skip', label: 'Skip', desc: 'Keep the existing file and skip the new one' }
+        ]);
+      case 'excludeFolders':
+        return openExcludeSheet();
+      case 'videoLoop':
+        return openOptionSheet('videoLoop', 'Video Loop', [
+          { value: 'all', label: 'Loop All', desc: 'Play the next video when one finishes' },
+          { value: 'one', label: 'Loop One', desc: 'Repeat the current video' },
+          { value: 'off', label: 'No Loop', desc: 'Stop at the end of the video' }
+        ]);
+      case 'defaultSort':
+        return openSortSheet();
+      case 'initialScreen':
+        return openOptionSheet('initialScreen', 'Initial Screen', [
+          { value: 'albums', label: 'Albums' },
+          { value: 'photos', label: 'Photos' },
+          { value: 'videos', label: 'Videos' },
+          { value: 'settings', label: 'Settings' }
+        ]);
+      case 'slideshowInterval':
+        return openOptionSheet('slideshowInterval', 'Slideshow Interval', [3, 5, 10, 14, 20, 30, 60].map(function (n) {
+          return { value: String(n), label: n + ' sec', desc: n === 14 ? 'Default' : '' };
+        }));
+      case 'slideshowTransition':
+        return openOptionSheet('slideshowTransition', 'Slideshow Transition', [
+          { value: 'fade', label: 'Fade' },
+          { value: 'slide', label: 'Slide' },
+          { value: 'zoom', label: 'Zoom' },
+          { value: 'none', label: 'None' }
+        ]);
+      case 'clearCache':
+        return openClearCache();
+      case 'privacyPolicy':
+        return openPrivacy();
+      case 'rateUs':
+        return openRate();
+      case 'appVersion':
+        return openAbout();
+      case 'feedback':
+        return openFeedback('');
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Navigation                                                          */
+  /* ------------------------------------------------------------------ */
+  function resetOverlaysForRoute() {
+    if (State.search.active) State.search = { active: false, query: '' };
+    State.selection = null;
+  }
+
+  function applyRouteChange() {
+    resetOverlaysForRoute();
+    renderAll(false);
+    mainEl.scrollTop = 0;
+  }
+
+  function goTab(tab) {
+    if (State.route.name === 'tabs' && State.route.tab === tab) {
+      mainEl.scrollTop = 0;
+      return;
+    }
+    State.lastTabsTab = tab;
+    State.route = { name: 'tabs', tab: tab };
+    if (history.state && history.state.route) history.replaceState({ route: State.route }, '');
+    else history.pushState({ route: State.route }, '');
+    applyRouteChange();
+  }
+
+  function openAlbum(name) {
+    var route = { name: 'album', album: name };
+    State.route = route;
+    history.pushState({ route: route }, '');
+    applyRouteChange();
+  }
+
+  function openTrash() {
+    var route = { name: 'trash' };
+    State.route = route;
+    history.pushState({ route: route }, '');
+    applyRouteChange();
+  }
+
+  function goBackToTabs() {
+    var tab = State.lastTabsTab || 'albums';
+    State.route = { name: 'tabs', tab: tab };
+    history.replaceState({ route: State.route }, '');
+    applyRouteChange();
+  }
+
+  function goBackRoute() {
+    if (history.state && history.state.route && history.state.route.name !== 'tabs') {
+      history.back();
+    } else {
+      goBackToTabs();
+    }
+  }
+
+  function pickFiles() {
+    var input = $('#file-picker');
+    input.value = '';
+    input.click();
+  }
+
+  function openSearch() {
+    State.selection = null;
+    State.search = { active: true, query: '' };
+    renderAll(true);
+  }
+
+  function closeSearch(silent) {
+    if (!State.search.active) return;
+    State.search = { active: false, query: '' };
+    if (!silent) renderAll(true);
+  }
+
+  function clearSearchInput() {
+    State.search.query = '';
+    var inp = $('#search-input');
+    if (inp) { inp.value = ''; inp.focus(); }
+    var clr = $('.search-clear');
+    if (clr) clr.hidden = true;
+    renderMain(true);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Selection                                                           */
+  /* ------------------------------------------------------------------ */
+  function enterSelection(ids, context) {
+    State.selection = { ids: new Set(ids || []), context: context || 'media' };
+    renderAll(true);
+  }
+
+  function exitSelection(silent) {
+    if (!State.selection) return;
+    State.selection = null;
+    if (!silent) renderAll(true);
+  }
+
+  function allVisibleSelected() {
+    var s = State.selection;
+    if (!s) return false;
+    var list = currentVisibleItems();
+    if (!list.length || !s.ids.size) return false;
+    return list.every(function (i) { return s.ids.has(i.id); });
+  }
+
+  function toggleSelect(id) {
+    var s = State.selection;
+    if (!s) return;
+    if (s.ids.has(id)) s.ids.delete(id);
+    else s.ids.add(id);
+    renderAll(true);
+  }
+
+  function selectedItems() {
+    var s = State.selection;
+    if (!s) return [];
+    var out = [];
+    s.ids.forEach(function (id) { var it = State.byId.get(id); if (it) out.push(it); });
+    return out;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Sharing                                                             */
+  /* ------------------------------------------------------------------ */
+  async function shareItems(items) {
+    items = (items || []).filter(function (i) { return i.blob; });
+    if (!items.length) { toast('Nothing to share'); return; }
+    var files = items.map(function (i) {
+      try { return new File([i.blob], i.name, { type: i.mime || i.blob.type || 'application/octet-stream' }); }
+      catch (e) { return null; }
+    }).filter(Boolean);
+    if (!files.length) { toast('Nothing to share'); return; }
+    try {
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: files })) {
+        await navigator.share({ files: files, title: files.length === 1 ? files[0].name : 'Gallery' });
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+    var count = 0;
+    files.slice(0, 3).forEach(function (f) {
+      var a = document.createElement('a');
+      var u = URL.createObjectURL(f);
+      a.href = u; a.download = f.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(u); }, 30000);
+      count++;
+    });
+    toast(files.length > count ? 'Sharing is not available here — first ' + count + ' files downloaded' : 'Download started');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Viewer                                                              */
+  /* ------------------------------------------------------------------ */
+  function currentViewerItem() {
+    var v = State.viewer;
+    return v ? State.byId.get(v.list[v.index]) : null;
+  }
+
+  function viewerUnavailable(message) {
+    return '<div class="viewer-missing"><span class="mi">broken_image</span><p>' + escHtml(message) + '</p></div>';
+  }
+
+  function openViewer(ids, index, context) {
+    ids = (ids || []).filter(function (id) { return State.byId.has(id); });
+    if (!ids.length) return;
+    if (index < 0 || index >= ids.length) index = 0;
+    State.selection = null;
+    State.viewer = {
+      list: ids,
+      index: index,
+      context: context || 'media',
+      slideshow: { active: false, timer: null },
+      zoom: { scale: 1, tx: 0, ty: 0 },
+      currentVideo: null,
+      videoSaveAt: 0
+    };
+    viewerEl.hidden = false;
+    viewerEl.setAttribute('aria-hidden', 'false');
+    viewerEl.classList.toggle('max-brightness', !!State.settings.maxBrightness);
+    document.body.classList.add('viewer-open');
+    renderAllBottomForViewer();
+    viewerShow(index, { anim: 'none', initial: true });
+  }
+
+  function renderAllBottomForViewer() {
+    /* placeholder so opening viewer never leaves stale selection UI */
+  }
+
+  function renderViewerTop() {
+    var v = State.viewer;
+    if (!v) return;
+    var item = currentViewerItem();
+    if (!item) return;
+    var nameEl = $('#viewer-name'), subEl = $('#viewer-sub');
+    if (nameEl) nameEl.textContent = item.name;
+    var sub = (v.index + 1) + ' / ' + v.list.length + ' · ' + formatFullDate(item.date);
+    if (item.kind === 'video' && item.duration) sub += ' · ' + Media.formatDuration(item.duration);
+    if (subEl) subEl.textContent = sub;
+    var fav = $('#viewer-fav');
+    var trashMode = v.context === 'trash';
+    if (fav) {
+      fav.hidden = trashMode;
+      fav.classList.toggle('is-fav', !!item.favorite);
+      fav.setAttribute('aria-label', item.favorite ? 'Remove from favorites' : 'Add to favorites');
+    }
+    var menuBtn = viewerEl.querySelector('[data-action="viewer-menu"]');
+    if (menuBtn) menuBtn.hidden = trashMode;
+    viewerEl.classList.toggle('single-item', v.list.length < 2);
+  }
+
+  function renderViewerBottom() {
+    var v = State.viewer;
+    if (!v) return;
+    var trashMode = v.context === 'trash';
+    function act(action, icon, label, cls) {
+      return '<button class="viewer-action' + (cls ? ' ' + cls : '') + '" type="button" data-action="' + action + '"><span class="mi">' + icon + '</span><span>' + label + '</span></button>';
+    }
+    var html;
+    if (trashMode) {
+      html = act('viewer-restore', 'restore_from_trash', 'Restore') +
+        act('viewer-delete-forever', 'delete_forever', 'Delete') +
+        act('viewer-info', 'info', 'Details');
+    } else {
+      html = act('viewer-share', 'share', 'Share') +
+        act('viewer-slideshow', 'slideshow', v.slideshow.active ? 'Stop' : 'Slideshow', v.slideshow.active ? 'is-active' : '') +
+        act('viewer-delete', 'delete', 'Delete') +
+        act('viewer-info', 'info', 'Details');
+    }
+    var bottom = $('#viewer-bottom');
+    if (bottom) bottom.innerHTML = html;
+  }
+
+  function cleanupViewerMedia() {
+    var v = State.viewer;
+    if (v && v.currentVideo) {
+      try {
+        if (State.settings.rememberProgress) {
+          State.settings.videoProgress = State.settings.videoProgress || {};
+          var id = v.currentVideo.dataset.itemId;
+          if (id) State.settings.videoProgress[id] = v.currentVideo.currentTime || 0;
+          persistSettings();
+        }
+        v.currentVideo.pause();
+      } catch (e) {}
+      v.currentVideo = null;
+    }
+  }
+
+  function viewerShow(index, opts) {
+    opts = opts || {};
+    var v = State.viewer;
+    if (!v) return;
+    var len = v.list.length;
+    if (!len) { closeViewer(); return; }
+    index = ((index % len) + len) % len;
+    v.index = index;
+    if (v.slideshow.timer) { clearTimeout(v.slideshow.timer); v.slideshow.timer = null; }
+    cleanupViewerMedia();
+    resetZoom(true);
+    var item = currentViewerItem();
+    if (!item) { closeViewer(); return; }
+    viewerEl.classList.remove('chrome-hidden');
+    wrapEl.style.transition = 'none';
+    wrapEl.style.transform = '';
+    wrapEl.style.opacity = '';
+    var anim = opts.anim || 'none';
+    var animClass = anim === 'slide' && opts.dir === -1 ? 'anim-slide-back' : 'anim-' + anim;
+    wrapEl.className = 'viewer-media-wrap ' + animClass;
+    void wrapEl.offsetWidth;
+    wrapEl.innerHTML = '';
+    var loading = $('#viewer-loading');
+    if (loading) loading.hidden = true;
+    renderViewerTop();
+    renderViewerBottom();
+    if (v.slideshow.active) {
+      viewerEl.classList.add('slideshow-active');
+      var note = $('#viewer-slideshow-note');
+      if (note) note.hidden = false;
+    } else {
+      viewerEl.classList.remove('slideshow-active');
+      var note2 = $('#viewer-slideshow-note');
+      if (note2) note2.hidden = true;
+    }
+    mountViewerItem(item, ++viewerToken);
+    if (v.slideshow.active) scheduleSlideshow();
+  }
+
+  async function mountViewerItem(item, token) {
+    var v = State.viewer;
+    if (!v) return;
+    if (!item.blob) {
+      wrapEl.innerHTML = viewerUnavailable('This item is no longer available on this device.');
+      return;
+    }
+    var url = null;
+    if (item.kind === 'image' && !State.settings.highestQuality) {
+      var thumb = await Store.getThumb(item.id).catch(function () { return null; });
+      if (thumb && thumb.blob) url = urlFor('t:' + item.id, thumb.blob);
+    }
+    if (!url) url = urlFor('f:' + item.id, item.blob);
+    if (token !== viewerToken || !State.viewer) return;
+    var loading = $('#viewer-loading');
+
+    if (item.kind === 'image') {
+      var img = new Image();
+      img.className = 'viewer-img';
+      img.alt = item.name || '';
+      img.draggable = false;
+      if (loading) loading.hidden = false;
+      img.onload = function () { if (token === viewerToken && loading) loading.hidden = true; };
+      img.onerror = function () {
+        if (token !== viewerToken) return;
+        if (loading) loading.hidden = true;
+        wrapEl.innerHTML = viewerUnavailable('Could not load this image.');
+      };
+      img.src = url;
+      wrapEl.appendChild(img);
+      if (img.complete) { if (loading) loading.hidden = true; }
+      return;
+    }
+
+    var vid = document.createElement('video');
+    vid.className = 'viewer-video';
+    vid.controls = true;
+    vid.playsInline = true;
+    vid.setAttribute('playsinline', '');
+    vid.preload = 'auto';
+    vid.dataset.itemId = item.id;
+    var loopMode = State.settings.videoLoop || 'all';
+    vid.loop = loopMode === 'one' && !State.viewer.slideshow.active;
+    vid.addEventListener('loadedmetadata', function () {
+      if (State.settings.rememberProgress) {
+        var p = State.settings.videoProgress ? State.settings.videoProgress[item.id] : 0;
+        if (p > 1 && (!vid.duration || p < vid.duration - 3)) {
+          try { vid.currentTime = p; } catch (e) {}
+        }
+      }
+    }, { once: true });
+    vid.addEventListener('timeupdate', function () {
+      if (!State.settings.rememberProgress || !State.viewer) return;
+      var t = Date.now();
+      if (t - State.viewer.videoSaveAt > 2000) {
+        State.viewer.videoSaveAt = t;
+        State.settings.videoProgress = State.settings.videoProgress || {};
+        State.settings.videoProgress[item.id] = vid.currentTime || 0;
+        persistSettings();
+      }
+    });
+    vid.addEventListener('ended', function () { onVideoEnded(item, vid); });
+    vid.addEventListener('error', function () {
+      if (token !== viewerToken) return;
+      wrapEl.innerHTML = viewerUnavailable('Could not play this video. The format may not be supported by this browser.');
+      renderViewerBottom();
+    });
+    vid.src = url;
+    wrapEl.appendChild(vid);
+    State.viewer.currentVideo = vid;
+    var pr = vid.play();
+    if (pr && pr.catch) pr.catch(function () {});
+  }
+
+  function nextViewerVideoIndex(v, from) {
+    for (var step = 1; step < v.list.length; step++) {
+      var i = (from + step) % v.list.length;
+      var it = State.byId.get(v.list[i]);
+      if (it && it.kind === 'video') return i;
+    }
+    return -1;
+  }
+
+  function onVideoEnded(item, vid) {
+    var v = State.viewer;
+    if (!v) return;
+    if (State.settings.rememberProgress) {
+      if (State.settings.videoProgress) delete State.settings.videoProgress[item.id];
+      persistSettings();
+    }
+    if (v.slideshow.active) { slideshowAdvance(); return; }
+    if ((State.settings.videoLoop || 'all') === 'all') {
+      var next = nextViewerVideoIndex(v, v.index);
+      if (next !== -1) { viewerShow(next, { anim: 'fade' }); return; }
+      try { vid.currentTime = 0; var pr = vid.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+    }
+  }
+
+  function viewerStep(delta, opts) {
+    var v = State.viewer;
+    if (!v || v.list.length < 2) return;
+    opts = opts || {};
+    viewerShow(v.index + delta, { anim: opts.anim || 'slide', dir: delta < 0 ? -1 : 1 });
+  }
+
+  function closeViewer() {
+    var v = State.viewer;
+    if (!v) return;
+    stopSlideshow(true);
+    cleanupViewerMedia();
+    viewerToken++;
+    State.viewer = null;
+    viewerEl.hidden = true;
+    viewerEl.setAttribute('aria-hidden', 'true');
+    viewerEl.className = 'viewer';
+    wrapEl.innerHTML = '';
+    wrapEl.className = 'viewer-media-wrap';
+    var loading = $('#viewer-loading'); if (loading) loading.hidden = true;
+    document.body.classList.remove('viewer-open');
+    resetGesture();
+    renderAll(true);
+  }
+
+  function toggleViewerChrome() {
+    if (!State.viewer) return;
+    viewerEl.classList.toggle('chrome-hidden');
+  }
+
+  /* --------------------------- Slideshow ---------------------------- */
+  function scheduleSlideshow() {
+    var v = State.viewer;
+    if (!v || !v.slideshow.active) return;
+    if (v.slideshow.timer) { clearTimeout(v.slideshow.timer); v.slideshow.timer = null; }
+    var item = currentViewerItem();
+    if (!item) return;
+    if (item.kind === 'video') return; /* advance on ended */
+    var secs = Math.max(1, Number(State.settings.slideshowInterval) || 14);
+    v.slideshow.timer = setTimeout(function () {
+      v.slideshow.timer = null;
+      if (State.viewer && State.viewer.slideshow.active) slideshowAdvance();
+    }, secs * 1000);
+  }
+
+  function startSlideshow() {
+    var v = State.viewer;
+    if (!v) return;
+    v.slideshow.active = true;
+    viewerEl.classList.add('slideshow-active');
+    viewerEl.classList.remove('chrome-hidden');
+    var note = $('#viewer-slideshow-note'); if (note) note.hidden = false;
+    var item = currentViewerItem();
+    if (item && item.kind === 'video') {
+      var vid = $('#viewer-video');
+      if (vid) { vid.loop = false; vid.currentTime = 0; var pr = vid.play(); if (pr && pr.catch) pr.catch(function () {}); }
+    }
+    renderViewerBottom();
+    scheduleSlideshow();
+  }
+
+  function stopSlideshow(silent) {
+    var v = State.viewer;
+    if (!v) return;
+    v.slideshow.active = false;
+    if (v.slideshow.timer) { clearTimeout(v.slideshow.timer); v.slideshow.timer = null; }
+    viewerEl.classList.remove('slideshow-active');
+    var note = $('#viewer-slideshow-note'); if (note) note.hidden = true;
+    if (silent) return;
+    var item = currentViewerItem();
+    if (item && item.kind === 'video') {
+      var vid = $('#viewer-video');
+      if (vid) vid.loop = (State.settings.videoLoop === 'one');
+    }
+    renderViewerBottom();
+  }
+
+  function toggleSlideshow() {
+    var v = State.viewer;
+    if (!v) return;
+    if (v.slideshow.active) stopSlideshow();
+    else startSlideshow();
+  }
+
+  function slideshowAdvance() {
+    var v = State.viewer;
+    if (!v) return;
+    var len = v.list.length;
+    if (len < 2) { scheduleSlideshow(); return; }
+    var next;
+    if (State.settings.slideshowRandom) {
+      do { next = Math.floor(Math.random() * len); } while (next === v.index && len > 1);
+    } else {
+      next = (v.index + 1) % len;
+    }
+    var t = State.settings.slideshowTransition || 'fade';
+    viewerShow(next, { anim: t === 'none' ? 'none' : t });
+  }
+
+  /* ----------------------------- Zoom ------------------------------- */
+  function zoomBounds(scale) {
+    var img = wrapEl.querySelector('.viewer-img');
+    var w = img ? img.clientWidth : (stageEl.clientWidth || 360);
+    var h = img ? img.clientHeight : (stageEl.clientHeight || 640);
+    return { x: Math.max(0, w * (scale - 1) / 2), y: Math.max(0, h * (scale - 1) / 2) };
+  }
+
+  function applyZoomTransform(instant) {
+    var v = State.viewer;
+    if (!v) return;
+    var img = wrapEl.querySelector('.viewer-img');
+    if (!img) return;
+    img.style.transition = instant ? 'none' : 'transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1)';
+    img.style.transform = 'translate3d(' + v.zoom.tx + 'px, ' + v.zoom.ty + 'px, 0) scale(' + v.zoom.scale + ')';
+    img.classList.toggle('is-zoomed', v.zoom.scale > 1.02);
+    if (instant) void img.offsetWidth;
+  }
+
+  function setZoom(scale, tx, ty, instant) {
+    var v = State.viewer;
+    if (!v) return;
+    scale = Math.min(6, Math.max(1, scale));
+    if (scale <= 1.02) { scale = 1; tx = 0; ty = 0; }
+    var b = zoomBounds(scale);
+    tx = Math.max(-b.x, Math.min(b.x, tx));
+    ty = Math.max(-b.y, Math.min(b.y, ty));
+    v.zoom = { scale: scale, tx: tx, ty: ty };
+    applyZoomTransform(instant);
+  }
+
+  function resetZoom(instant) {
+    var v = State.viewer;
+    if (!v) return;
+    v.zoom = { scale: 1, tx: 0, ty: 0 };
+    applyZoomTransform(instant);
+  }
+
+  function toggleZoomAt(x, y) {
+    var v = State.viewer;
+    if (!v) return;
+    var img = wrapEl.querySelector('.viewer-img');
+    if (!img) return;
+    if (v.zoom.scale > 1.05) { setZoom(1, 0, 0, false); return; }
+    var rect = stageEl.getBoundingClientRect();
+    var px = x - rect.left - rect.width / 2;
+    var py = y - rect.top - rect.height / 2;
+    var scale = 2.6;
+    setZoom(scale, px * (1 - scale), py * (1 - scale), false);
+  }
+
+  /* -------------------------- Viewer actions ------------------------ */
+  async function viewerToggleFavorite() {
+    var v = State.viewer;
+    var item = currentViewerItem();
+    if (!v || !item) return;
+    item.favorite = !item.favorite;
+    await Store.putItems([item]);
+    renderViewerTop();
+    toast(item.favorite ? 'Added to favorites' : 'Removed from favorites');
+  }
+
+  function removeCurrentFromViewer() {
+    var v = State.viewer;
+    if (!v) return;
+    var currentId = v.list[v.index];
+    v.list = v.list.filter(function (id) { return id !== currentId; });
+    if (!v.list.length) { closeViewer(); return; }
+    if (v.index >= v.list.length) v.index = 0;
+    viewerShow(v.index, { anim: 'fade' });
+    if (State.selection) {
+      State.selection.ids.delete(currentId);
+    }
+  }
+
+  async function viewerDelete() {
+    var v = State.viewer;
+    var item = currentViewerItem();
+    if (!v || !item) return;
+    if (State.settings.trashEnabled) {
+      item.trashedAt = Date.now();
+      await Store.putItems([item]);
+      removeCurrentFromViewer();
+      toast('Moved to Trash');
+    } else {
+      confirmSheet({
+        title: 'Delete permanently?',
+        message: '“' + item.name + '” will be permanently deleted. This cannot be undone.',
+        confirmLabel: 'Delete',
+        danger: true,
+        onConfirm: async function () {
+          await permanentlyDelete([item.id]);
+          removeCurrentFromViewer();
+          toast('Deleted');
+        }
+      });
+    }
+  }
+
+  async function viewerRestore() {
+    var item = currentViewerItem();
+    if (!item) return;
+    var prevTrash = item.trashedAt;
+    item.trashedAt = null;
+    await Store.putItems([item]);
+    removeCurrentFromViewer();
+    toast('Restored to ' + item.album);
+    if (prevTrash == null) item.trashedAt = prevTrash;
+  }
+
+  function viewerDeleteForever() {
+    var item = currentViewerItem();
+    if (!item) return;
+    confirmSheet({
+      title: 'Delete permanently?',
+      message: '“' + item.name + '” will be permanently deleted. This cannot be undone.',
+      confirmLabel: 'Delete',
+      danger: true,
+      onConfirm: async function () {
+        await permanentlyDelete([item.id]);
+        removeCurrentFromViewer();
+        toast('Deleted permanently');
+      }
+    });
+  }
+
+  async function viewerMenu() {
+    var v = State.viewer;
+    var item = currentViewerItem();
+    if (!v || !item) return;
+    var body = menuBtn('details', mi('info'), 'Details', 'File name, size, date, and location') +
+      menuBtn('share', mi('share'), 'Share', 'Share or download this item') +
+      menuBtn(v.slideshow.active ? 'stop-show' : 'slideshow', mi('slideshow'), v.slideshow.active ? 'Stop slideshow' : 'Start slideshow', '') +
+      menuBtn('favorite', mi('favorite'), item.favorite ? 'Remove from favorites' : 'Add to favorites', '') +
+      menuBtn('delete', mi('delete_outline'), 'Move to Trash', 'You can restore it later', 'danger');
+    openSheet({ title: item.name, body: body });
+    State.sheet.onMenuPick = async function (val) {
+      if (val === 'details') openDetails(item);
+      else if (val === 'share') shareItems([item]);
+      else if (val === 'slideshow' || val === 'stop-show') toggleSlideshow();
+      else if (val === 'favorite') viewerToggleFavorite();
+      else if (val === 'delete') viewerDelete();
+    };
+  }
+
+  async function viewerShare() {
+    var item = currentViewerItem();
+    if (!item) return;
+    await shareItems([item]);
+  }
+
+  /* --------------------------- Gestures ----------------------------- */
+  var pointers = new Map();
+  var gesture = null;
+  var tapTimer = null;
+  var lastTapTime = 0, lastTapX = 0, lastTapY = 0;
+
+  function resetGesture() {
+    pointers.clear();
+    gesture = null;
+    if (tapTimer) { clearTimeout(tapTimer); tapTimer = null; }
+    lastTapTime = 0;
+  }
+
+  function isViewerImageTarget(target) {
+    if (!State.viewer) return false;
+    if (target.closest('button, video')) return false;
+    var item = currentViewerItem();
+    return !!(item && item.kind === 'image');
+  }
+
+  function onStagePointerDown(e) {
+    if (!isViewerImageTarget(e.target)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { stageEl.setPointerCapture(e.pointerId); } catch (err) {}
+    var v = State.viewer;
+    if (pointers.size === 1) {
+      gesture = {
+        mode: v.zoom.scale > 1.02 ? 'pan' : 'idle',
+        startX: e.clientX, startY: e.clientY,
+        startT: performance.now(),
+        startTx: v.zoom.tx, startTy: v.zoom.ty,
+        startScale: v.zoom.scale,
+        moved: 0, dx: 0, dy: 0, axis: '', multi: false
+      };
+    } else if (pointers.size === 2 && gesture) {
+      var pts = Array.from(pointers.values());
+      var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      gesture.mode = 'pinch';
+      gesture.multi = true;
+      gesture.startDist = dist;
+      gesture.startScale = v.zoom.scale;
+      gesture.startTx = v.zoom.tx;
+      gesture.startTy = v.zoom.ty;
+      gesture.dx = 0; gesture.dy = 0;
+    }
+  }
+
+  function onStagePointerMove(e) {
+    if (!pointers.has(e.pointerId) || !gesture || !State.viewer) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    var zoom = State.viewer.zoom;
+    if (gesture.mode === 'pinch' && pointers.size >= 2) {
+      var pts = Array.from(pointers.values());
+      var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      var scale = gesture.startScale * (dist / gesture.startDist);
+      setZoom(scale, gesture.startTx, gesture.startTy, true);
+      gesture.moved = Math.max(gesture.moved, 10);
+      return;
+    }
+    var dx = e.clientX - gesture.startX;
+    var dy = e.clientY - gesture.startY;
+    gesture.dx = dx; gesture.dy = dy;
+    if (gesture.mode === 'pan') {
+      setZoom(zoom.scale, gesture.startTx + dx, gesture.startTy + dy, true);
+      gesture.moved = Math.max(gesture.moved, Math.abs(dx) + Math.abs(dy));
+    } else if (gesture.mode === 'idle') {
+      gesture.moved = Math.max(gesture.moved, Math.abs(dx) + Math.abs(dy));
+      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 6) {
+        gesture.axis = 'y';
+        var pull = Math.max(0, dy);
+        wrapEl.style.transition = 'none';
+        wrapEl.style.transform = 'translate3d(0, ' + (pull * 0.5) + 'px, 0)';
+        wrapEl.style.opacity = String(Math.max(0.4, 1 - pull / 520));
+      } else if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) {
+        gesture.axis = 'x';
+        wrapEl.style.transition = 'none';
+        wrapEl.style.transform = 'translate3d(' + (dx * 0.85) + 'px, 0, 0)';
+        wrapEl.style.opacity = '1';
+      }
+    }
+  }
+
+  function finishWrapDrag() {
+    wrapEl.style.transition = 'transform 0.2s ease, opacity 0.2s ease';
+    wrapEl.style.transform = '';
+    wrapEl.style.opacity = '';
+  }
+
+  function onStagePointerEnd(e) {
+    if (!pointers.has(e.pointerId)) { if (gesture && gesture.mode === 'pinch') {} return; }
+    pointers.delete(e.pointerId);
+    if (!gesture || !State.viewer) { resetGesture(); return; }
+    if (pointers.size > 0) {
+      var p = pointers.values().next().value;
+      var g0 = gesture;
+      g0.mode = State.viewer.zoom.scale > 1.02 ? 'pan' : 'idle';
+      g0.startX = p.x; g0.startY = p.y;
+      g0.startTx = State.viewer.zoom.tx; g0.startTy = State.viewer.zoom.ty;
+      g0.startScale = State.viewer.zoom.scale;
+      g0.dx = 0; g0.dy = 0;
+      return;
+    }
+    var g = gesture;
+    gesture = null;
+    var v = State.viewer;
+    var cancelled = e.type === 'pointercancel';
+
+    if (g.mode === 'pinch' || g.mode === 'pan') {
+      if (v.zoom.scale < 1.05) setZoom(1, 0, 0, false);
+      return;
+    }
+
+    var movedX = g.dx, movedY = g.dy;
+    if (!cancelled && Math.abs(movedX) > 56 && Math.abs(movedX) > Math.abs(movedY) * 1.25) {
+      finishWrapDrag();
+      viewerStep(movedX < 0 ? 1 : -1, { anim: 'slide' });
+      return;
+    }
+    if (!cancelled && movedY > 100 && Math.abs(movedY) > Math.abs(movedX)) {
+      finishWrapDrag();
+      closeViewer();
+      return;
+    }
+    finishWrapDrag();
+    if (cancelled || g.multi || g.moved > 10) return;
+
+    /* Tap / double-tap */
+    var now = performance.now();
+    if (now - lastTapTime < 320 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 40) {
+      if (tapTimer) { clearTimeout(tapTimer); tapTimer = null; }
+      lastTapTime = 0;
+      toggleZoomAt(e.clientX, e.clientY);
+    } else {
+      lastTapTime = now; lastTapX = e.clientX; lastTapY = e.clientY;
+      var wasSlideshow = v.slideshow.active;
+      if (tapTimer) clearTimeout(tapTimer);
+      tapTimer = setTimeout(function () {
+        tapTimer = null;
+        if (!State.viewer) return;
+        if (wasSlideshow) stopSlideshow();
+        else toggleViewerChrome();
+      }, 250);
+    }
+  }
+
+  function onStageWheel(e) {
+    if (!State.viewer) return;
+    if (e.target.closest('video, button')) return;
+    var img = wrapEl.querySelector('.viewer-img');
+    if (!img) return;
+    e.preventDefault();
+    var v = State.viewer;
+    var factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    var next = Math.min(6, Math.max(1, v.zoom.scale * factor));
+    if (next <= 1.02) { setZoom(1, 0, 0, false); return; }
+    var rect = stageEl.getBoundingClientRect();
+    var px = e.clientX - rect.left - rect.width / 2;
+    var py = e.clientY - rect.top - rect.height / 2;
+    var ratio = next / v.zoom.scale;
+    setZoom(next, v.zoom.tx * ratio + px * (1 - ratio), v.zoom.ty * ratio + py * (1 - ratio), false);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Album context menu & delete flow                                    */
+  /* ------------------------------------------------------------------ */
+  function deleteAlbumFlow(name) {
+    var ids = liveItems().filter(function (i) { return i.album === name; }).map(function (i) { return i.id; });
+    if (!ids.length) return;
+    var usingTrash = !!State.settings.trashEnabled;
+    confirmSheet({
+      title: 'Delete album?',
+      message: 'All ' + ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' in “' + name + '” will be ' + (usingTrash ? 'moved to Trash.' : 'permanently deleted.'),
+      confirmLabel: 'Delete',
+      danger: true,
+      onConfirm: async function () {
+        await trashItems(ids, { silent: true, confirm: false });
+        if (State.route.name === 'album' && State.route.album === name) {
+          goBackToTabs();
+          toast('Album deleted');
+        } else {
+          renderAll(true);
+          toast('Album deleted');
+        }
+      }
+    });
+  }
+
+  function openAlbumCardMenu(name) {
+    var pinned = (State.settings.pinnedAlbums || []).indexOf(name) !== -1;
+    var count = liveItems().filter(function (i) { return i.album === name; }).length;
+    var body = menuBtn('pin', mi('keep'), pinned ? 'Unpin from top' : 'Pin to top', pinned ? 'Show with recent albums' : 'Keep this album at the top of Albums') +
+      menuBtn('delete', mi('delete_outline'), 'Delete album', 'Remove all ' + count + ' item' + (count === 1 ? '' : 's'), 'danger');
+    openSheet({ title: name, body: body });
+    State.sheet.onMenuPick = async function (val) {
+      if (val === 'pin') {
+        var pins = State.settings.pinnedAlbums || [];
+        if (pinned) pins = pins.filter(function (p) { return p !== name; });
+        else pins = [name].concat(pins);
+        State.settings.pinnedAlbums = pins;
+        await commitSettings();
+        renderAll(true);
+        toast(pinned ? 'Album unpinned' : 'Album pinned to top');
+      } else if (val === 'delete') {
+        deleteAlbumFlow(name);
+      }
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Click handling                                                      */
+  /* ------------------------------------------------------------------ */
+  var suppressClickUntil = 0;
+
+  function handleTileClick(el) {
+    if (Date.now() < suppressClickUntil) return;
+    var id = el.dataset.id;
+    if (!id || !State.byId.has(id)) return;
+    if (State.selection) {
+      if (suppressClickUntil) {
+        /* after long-press entry, first click just closes the gesture */
+      }
+      toggleSelect(id);
+      return;
+    }
+    var ids = currentVisibleItems().map(function (i) { return i.id; });
+    var idx = ids.indexOf(id);
+    if (idx === -1) { ids = [id]; idx = 0; }
+    openViewer(ids, idx, State.route.name === 'trash' ? 'trash' : 'media');
+  }
+
+  async function onDocumentClick(e) {
+    var el = e.target.closest('[data-action]');
+    if (!el) return;
+    var action = el.dataset.action;
+
+    switch (action) {
+      case 'tab': goTab(el.dataset.tab); return;
+      case 'open-album':
+        if (Date.now() < suppressClickUntil) return;
+        openAlbum(el.dataset.album);
+        return;
+      case 'tile': handleTileClick(el); return;
+      case 'go-back': goBackRoute(); return;
+      case 'exit-selection': exitSelection(); return;
+      case 'select-all': {
+        var s = State.selection; if (!s) return;
+        var vis = currentVisibleItems();
+        if (allVisibleSelected()) s.ids.clear();
+        else vis.forEach(function (i) { s.ids.add(i.id); });
+        renderAll(true);
+        return;
+      }
+      case 'share-selected': {
+        var items = selectedItems();
+        if (!items.length) return;
+        await shareItems(items);
+        return;
+      }
+      case 'favorite-selected': {
+        var sel = selectedItems();
+        if (!sel.length) return;
+        var makeFav = !sel.every(function (i) { return i.favorite; });
+        sel.forEach(function (i) { i.favorite = makeFav; });
+        await Store.putItems(sel);
+        exitSelection(true);
+        renderAll(true);
+        toast(makeFav ? 'Added ' + sel.length + ' item' + (sel.length === 1 ? '' : 's') + ' to favorites' : 'Removed from favorites');
+        return;
+      }
+      case 'delete-selected': {
+        if (!State.selection) return;
+        var delIds = Array.from(State.selection.ids);
+        State.selection = null;
+        await trashItems(delIds);
+        renderAll(true);
+        return;
+      }
+      case 'delete-selected-forever': {
+        if (!State.selection) return;
+        var foreverIds = Array.from(State.selection.ids);
+        if (!foreverIds.length) return;
+        confirmSheet({
+          title: 'Delete permanently?',
+          message: foreverIds.length + ' item' + (foreverIds.length === 1 ? '' : 's') + ' will be permanently deleted. This cannot be undone.',
+          confirmLabel: 'Delete',
+          danger: true,
+          onConfirm: async function () {
+            await permanentlyDelete(foreverIds);
+            State.selection = null;
+            renderAll(true);
+            toast('Deleted permanently');
+          }
+        });
+        return;
+      }
+      case 'restore-selected': {
+        if (!State.selection) return;
+        var restIds = Array.from(State.selection.ids);
+        if (!restIds.length) return;
+        State.selection = null;
+        await restoreItems(restIds);
+        return;
+      }
+      case 'open-search': openSearch(); return;
+      case 'close-search': closeSearch(); return;
+      case 'clear-search':
+        if ($('#search-input')) clearSearchInput();
+        else { State.search = { active: false, query: '' }; renderAll(true); }
+        return;
+      case 'open-camera': openCamera(); return;
+      case 'choose-folder': chooseFolder(); return;
+      case 'pick-files': pickFiles(); return;
+      case 'open-sort': openSortSheet(); return;
+      case 'open-main-menu': openMainMenu(); return;
+      case 'open-album-menu': openAlbumMenu(); return;
+      case 'open-trash-menu': openTrashMenu(); return;
+      case 'open-trash': openTrash(); return;
+      case 'open-help': openHelp(); return;
+      case 'open-rate-us': openRate(); return;
+      case 'open-adfree': openAdFree(); return;
+      case 'toggle-layout':
+        State.albumLayout = State.albumLayout === 'grid' ? 'list' : 'grid';
+        renderAll(true);
+        return;
+      case 'setting-toggle': await onSettingToggle(el.dataset.key); return;
+      case 'setting-open': openSetting(el.dataset.key); return;
+      case 'close-sheet': closeSheet(); return;
+      case 'sheet-option': {
+        var pick = State.sheet && State.sheet.onPick;
+        var val = el.dataset.value;
+        closeSheet();
+        if (pick) await pick(val);
+        return;
+      }
+      case 'sheet-confirm': {
+        var confirmFn = State.sheet && State.sheet.onConfirm;
+        closeSheet();
+        if (confirmFn) await confirmFn();
+        return;
+      }
+      case 'pick-color': {
+        var colorPick = State.sheet && State.sheet.onPick;
+        var colorVal = el.dataset.color;
+        closeSheet();
+        if (colorPick) await colorPick(colorVal);
+        return;
+      }
+      case 'menu-pick': {
+        var menuFn = State.sheet && State.sheet.onMenuPick;
+        var menuVal = el.dataset.value;
+        closeSheet();
+        if (menuFn) await menuFn(menuVal);
+        return;
+      }
+      case 'folder-toggle': {
+        var sh = State.sheet;
+        if (sh && sh.tempExclude) {
+          var folder = el.dataset.folder;
+          if (sh.tempExclude.has(folder)) sh.tempExclude.delete(folder); else sh.tempExclude.add(folder);
+          if (sh.renderFolders) sh.renderFolders();
+        }
+        return;
+      }
+      case 'exclude-save': {
+        var saveFn = State.sheet && State.sheet.onSaveExclude;
+        closeSheet();
+        if (saveFn) await saveFn();
+        return;
+      }
+      case 'rate-star': {
+        if (State.sheet && State.sheet.onStar) State.sheet.onStar(Number(el.dataset.star));
+        return;
+      }
+      case 'rate-send': {
+        if (State.sheet && State.sheet.onSend) State.sheet.onSend();
+        return;
+      }
+      case 'feedback-send': {
+        if (State.sheet && State.sheet.onSendFeedback) State.sheet.onSendFeedback();
+        return;
+      }
+      case 'cancel-import':
+        State.cancelImport = true;
+        var pd = progressRoot.querySelector('.progress-detail'); if (pd) pd.textContent = 'Stopping…';
+        return;
+
+      /* Viewer */
+      case 'close-viewer': closeViewer(); return;
+      case 'viewer-prev': viewerStep(-1, { anim: 'slide' }); return;
+      case 'viewer-next': viewerStep(1, { anim: 'slide' }); return;
+      case 'viewer-favorite': await viewerToggleFavorite(); return;
+      case 'viewer-menu': viewerMenu(); return;
+      case 'viewer-share': await viewerShare(); return;
+      case 'viewer-slideshow': toggleSlideshow(); return;
+      case 'viewer-delete': await viewerDelete(); return;
+      case 'viewer-delete-forever': viewerDeleteForever(); return;
+      case 'viewer-restore': await viewerRestore(); return;
+      case 'viewer-info': openDetails(currentViewerItem()); return;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Long press / context menu                                           */
+  /* ------------------------------------------------------------------ */
+  var pressTimer = null;
+  var pressInfo = null;
+
+  function cancelPress() {
+    if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+    pressInfo = null;
+  }
+
+  function beginLongPress(target) {
+    var card = target.closest('.album-card');
+    if (card) {
+      var name = card.dataset.album;
+      suppressClickUntil = Date.now() + 700;
+      if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
+      openAlbumCardMenu(name);
+      return;
+    }
+    var tile = target.closest('.tile');
+    if (tile) {
+      var id = tile.dataset.id;
+      if (!id) return;
+      suppressClickUntil = Date.now() + 700;
+      if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
+      if (State.selection) {
+        if (!State.selection.ids.has(id)) toggleSelect(id);
+      } else {
+        enterSelection([id], State.route.name === 'trash' ? 'trash' : 'media');
+      }
+    }
+  }
+
+  function bindLongPress() {
+    mainEl.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse') return;
+      var target = e.target.closest('[data-longpress]');
+      if (!target) return;
+      cancelPress();
+      pressInfo = { x: e.clientX, y: e.clientY, target: target };
+      pressTimer = setTimeout(function () {
+        pressTimer = null;
+        var info = pressInfo;
+        pressInfo = null;
+        if (info) beginLongPress(info.target);
+      }, 480);
+    });
+    mainEl.addEventListener('pointermove', function (e) {
+      if (!pressInfo) return;
+      if (Math.hypot(e.clientX - pressInfo.x, e.clientY - pressInfo.y) > 9) cancelPress();
+    });
+    mainEl.addEventListener('pointerup', cancelPress);
+    mainEl.addEventListener('pointercancel', cancelPress);
+    mainEl.addEventListener('scroll', cancelPress, { passive: true });
+    mainEl.addEventListener('contextmenu', function (e) {
+      var target = e.target.closest('[data-longpress]');
+      if (!target) return;
+      e.preventDefault();
+      beginLongPress(target);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Global events                                                       */
+  /* ------------------------------------------------------------------ */
+  function handleEscape() {
+    if (State.sheet) { closeSheet(); return true; }
+    if (State.viewer) {
+      if (State.viewer.slideshow.active) stopSlideshow();
+      else closeViewer();
+      return true;
+    }
+    if (State.search.active) { closeSearch(); return true; }
+    if (State.selection) { exitSelection(); return true; }
+    if (State.route.name !== 'tabs') { goBackRoute(); return true; }
+    return false;
+  }
+
+  function bindEvents() {
+    document.addEventListener('click', onDocumentClick);
+
+    document.addEventListener('input', function (e) {
+      if (e.target && e.target.id === 'search-input') {
+        State.search.query = e.target.value;
+        var clr = $('.search-clear');
+        if (clr) clr.hidden = !e.target.value;
+        renderMainOnly();
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        if (handleEscape()) e.preventDefault();
+        return;
+      }
+      if (!State.viewer) return;
+      var tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); viewerStep(-1, { anim: 'slide' }); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); viewerStep(1, { anim: 'slide' }); }
+      else if (e.key === ' ' && tag !== 'BUTTON' && tag !== 'VIDEO') {
+        e.preventDefault();
+        if (State.viewer.slideshow.active) stopSlideshow(); else startSlideshow();
+      }
+    });
+
+    window.addEventListener('popstate', function (e) {
+      if (State.sheet || State.viewer || State.search.active || State.selection) {
+        handleEscape();
+        if (history.state && history.state.route) history.pushState({ route: State.route }, '');
+        else history.pushState({ route: State.route }, '');
+        return;
+      }
+      var route = (e.state && e.state.route) ? e.state.route : { name: 'tabs', tab: State.lastTabsTab || 'albums' };
+      State.route = route;
+      if (route.name === 'tabs') State.lastTabsTab = route.tab;
+      applyRouteChange();
+    });
+
+    var filePicker = $('#file-picker');
+    filePicker.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(filePicker.files || []);
+      filePicker.value = '';
+      handleFileInput(files);
+    });
+    var folderPicker = $('#folder-picker');
+    folderPicker.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(folderPicker.files || []);
+      folderPicker.value = '';
+      handleFolderInput(files);
+    });
+    var cameraPicker = $('#camera-picker');
+    cameraPicker.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(cameraPicker.files || []);
+      cameraPicker.value = '';
+      handleCameraInput(files);
+    });
+
+    /* Drag and drop media onto the window */
+    var dragDepth = 0;
+    window.addEventListener('dragenter', function (e) {
+      if (!e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') === -1) return;
+      dragDepth++;
+      document.body.classList.add('is-dragging');
+    });
+    window.addEventListener('dragover', function (e) {
+      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    });
+    window.addEventListener('dragleave', function (e) {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth) document.body.classList.remove('is-dragging');
+    });
+    window.addEventListener('drop', function (e) {
+      if (!e.dataTransfer) return;
+      e.preventDefault();
+      dragDepth = 0;
+      document.body.classList.remove('is-dragging');
+      handleDrop(e.dataTransfer);
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { persistSettings(); }
+      else { purgeExpiredTrash().catch(function () {}); }
+    });
+    window.addEventListener('pagehide', function () { Store.saveSettings(State.settings).catch(function () {}); });
+
+    if (window.matchMedia) {
+      try {
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () {
+          if (State.settings.themeMode === 'system') applyTheme();
+        });
+      } catch (e) {}
+    }
+
+    /* Viewer stage gestures */
+    stageEl.addEventListener('pointerdown', onStagePointerDown);
+    stageEl.addEventListener('pointermove', onStagePointerMove);
+    stageEl.addEventListener('pointerup', onStagePointerEnd);
+    stageEl.addEventListener('pointercancel', onStagePointerEnd);
+    stageEl.addEventListener('wheel', onStageWheel, { passive: false });
+    var showNote = $('#viewer-slideshow-note');
+    if (showNote) {
+      showNote.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (State.viewer && State.viewer.slideshow.active) stopSlideshow();
+      });
+    }
+
+    bindLongPress();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Init                                                                */
+  /* ------------------------------------------------------------------ */
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    if (!/^https?:$/.test(location.protocol)) return;
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+
+  async function init() {
+    mainEl = $('#main');
+    headerEl = $('#app-header');
+    tabbarEl = $('#tabbar');
+    viewerEl = $('#viewer');
+    stageEl = $('#viewer-stage');
+    wrapEl = $('#viewer-media-wrap');
+    sheetRoot = $('#sheet-root');
+    progressRoot = $('#progress-root');
+    selectionBarEl = $('#selection-bar');
+
+    bindEvents();
+
+    try { await Store.open(); } catch (e) {}
+    State.settings = await Store.loadSettings();
+    State.items = await Store.getAllItems();
+    rebuildIndex();
+    try { State.roots = await Store.getRoots(); } catch (e) { State.roots = []; }
+    if (!Array.isArray(State.roots)) State.roots = [];
+    applyTheme();
+
+    try { await purgeExpiredTrash(); } catch (e) {}
+    try { State.cache = await Store.thumbStats(); } catch (e) { State.cache = { count: 0, size: 0 }; }
+
+    var initial = State.settings.initialScreen || 'albums';
+    if (['albums', 'photos', 'videos', 'settings'].indexOf(initial) === -1) initial = 'albums';
+    State.route = { name: 'tabs', tab: initial };
+    State.lastTabsTab = initial;
+    if (history.state && history.state.route) history.replaceState({ route: State.route }, '');
+    else history.pushState({ route: State.route }, '');
+
+    State.ready = true;
+    renderAll(false);
+    registerServiceWorker();
+    setInterval(function () { purgeExpiredTrash().catch(function () {}); }, 3600000);
+  }
+
+  /* Bridge for the Android WebView wrapper: returns true when the app handled Back itself. */
+  window.__galleryBack = function () {
+    if (State.sheet || State.viewer || State.search.active || State.selection) { handleEscape(); return true; }
+    if (State.route.name !== 'tabs') { goBackRoute(); return true; }
+    return false;
+  };
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

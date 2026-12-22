@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.gallery.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.gallery.app'
+        minSdk 24
+        targetSdk 35
+        versionCode 60010
+        versionName '6.0.10'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
+
+// Copies the static web app into the APK's assets/www folder before every build.
+def webAssetsDir = file('src/main/assets/www')
+tasks.register('syncWebAssets', Sync) {
+    from(rootProject.projectDir.parentFile) {
+        include 'index.html', 'sw.js', 'manifest.webmanifest', 'assets/**'
+    }
+    into webAssetsDir
+}
+tasks.named('preBuild') {
+    dependsOn 'syncWebAssets'
+}
