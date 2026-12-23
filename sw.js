@@ -1,5 +1,5 @@
 /* Gallery — offline app shell service worker. Media itself lives in IndexedDB and is never sent anywhere. */
-var CACHE = 'gallery-shell-v1.2.1';
+var CACHE = 'gallery-shell-v1.2.2';
 var ASSETS = [
   './',
   'index.html',

@@ -23,20 +23,6 @@
 
   <nav id="tabbar" class="tabbar" aria-label="Main navigation"></nav>
   <div id="selection-bar" class="selection-bar" hidden aria-label="Selection actions"></div>
-  <div id="onboarding" class="onboarding" hidden>
-    <div class="onboarding-card" role="dialog" aria-modal="true" aria-label="Allow Gallery to access photos and videos on this device?">
-      <div class="onboarding-body">
-        <span class="onboarding-icon mi">photo_library</span>
-        <p class="onboarding-text">Allow Gallery to access photos and videos on this device?</p>
-      </div>
-      <div class="onboarding-actions">
-        <button class="onboarding-btn" data-action="onboarding-allow" type="button">Allow</button>
-        <button class="onboarding-btn" data-action="onboarding-dont" type="button">Don&#39;t allow</button>
-      </div>
-    </div>
-  </div>
-  <div id="camera-view" class="camera-view" hidden></div>
-
   <div id="viewer" class="viewer" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-label="Media viewer">
     <div class="viewer-top">
       <button class="icon-btn viewer-btn" type="button" data-action="close-viewer" aria-label="Back">
@@ -76,6 +62,7 @@
       <button class="viewer-action" type="button" data-action="viewer-menu" aria-label="More options"><span class="mi">more_vert</span></button>
     </div>
     <div id="viewer-info" class="viewer-info" data-action="viewer-info-close" hidden></div>
+    <div id="viewer-filename" class="viewer-filename" hidden></div>
   </div>
 
   <div id="sheet-root" class="sheet-root" hidden></div>

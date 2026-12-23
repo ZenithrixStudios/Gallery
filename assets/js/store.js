@@ -22,11 +22,7 @@
     themeColor: '#03A9F4',        // bright swatch; matching accent comes from THEME_COLORS
     trashEnabled: true,
     trashRetentionDays: 60,
-    mediaManagement: false,
-    keepModified: true,
-    fileConflict: 'keep_both',    // keep_both | replace | skip
     excludeFolders: [],
-    playVideoMode: true,
     rememberProgress: true,
     videoLoop: 'all',             // all | one | off
     defaultSort: 'newest',        // newest | oldest | name_asc | name_desc | largest
@@ -41,6 +37,7 @@
     showFilename: false,
     fastForwardSeconds: 10,
     pinnedAlbums: [],
+    albumCovers: {},
     videoProgress: {},
     adFree: false
   };
@@ -137,6 +134,7 @@
     var out = Object.assign(cloneDefaults(), settings || {});
     if (!Array.isArray(out.pinnedAlbums)) out.pinnedAlbums = [];
     if (!Array.isArray(out.excludeFolders)) out.excludeFolders = [];
+    if (!out.albumCovers || typeof out.albumCovers !== 'object' || Array.isArray(out.albumCovers)) out.albumCovers = {};
     if (!out.videoProgress || typeof out.videoProgress !== 'object') out.videoProgress = {};
     // Guard against old or invalid values
     if (['dark', 'light', 'system', 'auto'].indexOf(out.themeMode) === -1) out.themeMode = 'auto';

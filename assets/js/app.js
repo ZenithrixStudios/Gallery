@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var CONFLICT_LABELS = { keep_both: 'Keep both', replace: 'Replace', skip: 'Skip' };
+  var APP_VERSION = '1.2.2';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -228,8 +228,10 @@
     var pins = State.settings.pinnedAlbums || [];
     var mode = State.settings.defaultSort;
     var albums = Array.from(map.values());
+    var covers = State.settings.albumCovers || {};
     albums.forEach(function (a) {
-      a.cover = sortItems(a.items, 'newest')[0];
+      var chosen = covers[a.name] ? a.items.filter(function (it) { return it.id === covers[a.name]; })[0] : null;
+      a.cover = chosen || sortItems(a.items, 'newest')[0];
       a.count = a.items.length;
     });
     albums.sort(function (a, b) {
@@ -473,7 +475,6 @@
     var tab = State.route.tab;
     if (tab === 'settings') {
       return '<button class="icon-btn" type="button" data-action="open-trash" aria-label="Trash">' + mi('delete_outline') + '</button>' +
-        '<button class="icon-btn" type="button" data-action="open-rate-us" aria-label="Rate us">' + mi('thumb_up') + '</button>' +
         '<button class="icon-btn" type="button" data-action="open-help" aria-label="Help">' + mi('help') + '</button>';
     }
     return '<button class="icon-btn" type="button" data-action="open-search" aria-label="Search">' + mi('search') + '</button>' +
@@ -764,7 +765,7 @@
     var dis = ' disabled aria-disabled="true"';
     return '<div class="settings-view">' +
       '<button class="adfree-row" type="button" data-action="open-adfree">' +
-        '<span class="adfree-text"><span class="adfree-title">Ad-Free Experience</span><span class="adfree-desc">Remove all ads permanently with a one-time purchase</span></span>' +
+        '<span class="adfree-text"><span class="adfree-title">Ad-Free Experience</span><span class="adfree-desc">No ads, no trackers, no subscriptions</span></span>' +
         '<span class="adfree-btn" aria-hidden="true">' + Icons.crownVip() + '</span>' +
       '</button>' +
 
@@ -775,13 +776,9 @@
       '<h2 class="section-head">File Operations</h2>' +
       sRowToggle('trashEnabled', 'Trash', "After an item is deleted, it's moved to Trash automatically", s.trashEnabled, 'row-trash') +
       sRowValue('trashRetentionDays', 'Trash File Retention Period', '<span class="s-value">' + s.trashRetentionDays + ' ' + (Number(s.trashRetentionDays) === 1 ? 'day' : 'days') + '</span>') +
-      sRowToggle('mediaManagement', 'Media Management Permission', 'Modify or delete media files without repeated system confirmations', s.mediaManagement) +
-      sRowToggle('keepModified', 'Copy/Move/Edit Files', 'Keep old last-modified value at file operations', s.keepModified) +
-      sRowSub('fileConflict', 'File already exists when copying/moving', CONFLICT_LABELS[s.fileConflict] || 'Keep both') +
       sRowSub('excludeFolders', 'Exclude Folders', "Select folders you don't want to scan") +
 
       '<h2 class="section-head">Videos</h2>' +
-      sRowToggle('playVideoMode', 'Play Video Mode', "Use the app's built-in video player to open the video and play it", s.playVideoMode) +
       sRowToggle('rememberProgress', 'Remember the last playback progress', '', s.rememberProgress) +
       sRowValue('videoLoop', 'Video Loop', '<span class="s-value">' + (LOOP_LABELS[s.videoLoop] || 'Loop All') + '</span>') +
       sRowValue('fastForwardSeconds', 'Change Fast Forward Time', '<span class="s-value">' + (s.fastForwardSeconds || 10) + ' sec</span>') +
@@ -804,9 +801,8 @@
 
       '<h2 class="section-head">About</h2>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="privacyPolicy"><span class="s-text"><span class="s-title">Privacy Policy</span></span></button>' +
-      '<button class="s-row" type="button" data-action="setting-open" data-key="rateUs"><span class="s-text"><span class="s-title">Rate Us</span></span></button>' +
-      sRowSub('appVersion', 'App Version', 'v1.2.1') +
-      '<button class="s-row" type="button" data-action="setting-open" data-key="feedback"><span class="s-text"><span class="s-title">Feedback</span></span></button>' +
+      '<button class="s-row" type="button" data-action="setting-open" data-key="help"><span class="s-text"><span class="s-title">Help &amp; Tips</span></span></button>' +
+      sRowSub('appVersion', 'App Version', 'v' + APP_VERSION) +
       '</div>';
   }
 
@@ -1202,30 +1198,10 @@
   }
 
   function openCamera() {
-    renderCameraView();
-  }
-
-  var cameraState = { mode: 'PHOTO', zoom: '1x', flash: true };
-
-  function renderCameraView() {
-    var cv = $('#camera-view');
-    if (!cv) return;
-    cv.hidden = false;
-    var modeIcons = { NIGHT: 'dark_mode', VIDEO: 'movie', PHOTO: 'image', PORTRAIT: 'person' };
-    var stageIcon = modeIcons[cameraState.mode] || 'image';
-    cv.innerHTML =
-      '<div class="camera-top"><button class="icon-btn" type="button" data-action="close-camera" aria-label="Close">' + mi('arrow_back') + '</button><span class="camera-title">Camera</span></div>' +
-      '<div class="camera-modes">' + ['NIGHT', 'VIDEO', 'PHOTO', 'PORTRAIT'].map(function (m) {
-        return '<button class="camera-mode' + (m === cameraState.mode ? ' active' : '') + '" type="button" data-action="cam-mode" data-mode="' + m + '">' + m + '</button>';
-      }).join('') + '</div>' +
-      '<div class="camera-stage"><span class="mi camera-stage-icon">' + stageIcon + '</span></div>' +
-      '<div class="camera-controls>' +
-        '<button class="camera-ctl" type="button" data-action="cam-gallery" aria-label="Gallery"><span class="mi">' + mi('photo_library') + '</span></button>' +
-        '<button class="camera-ctl" type="button" data-action="cam-flash" aria-label="Flash toggle">' + Icons.flashGlyph(!!cameraState.flash) + '</button>' +
-        '<button class="camera-zoom' + (cameraState.zoom === '1x' ? ' active' : '') + '" type="button" data-action="cam-zoom" data-zoom="1x">1x</button>' +
-        '<button class="camera-zoom' + (cameraState.zoom === '2x' ? ' active' : '') + '" type="button" data-action="cam-zoom" data-zoom="2x">2x</button>' +
-        '<button class="camera-shutter" type="button" data-action="cam-shutter" aria-label="Take photo"></button>' +
-      '</div>';
+    var input = $('#camera-picker');
+    if (!input) return;
+    input.value = '';
+    input.click();
   }
 
   async function handleCameraInput(fileList) {
@@ -1412,6 +1388,7 @@
     var root = sheetRoot;
     if (sheetCloseTimer) { clearTimeout(sheetCloseTimer); sheetCloseTimer = null; }
     var wasOpen = root.classList.contains('open') && !root.hidden;
+    root.classList.remove('dialog-mode', 'popup-mode');
     root.hidden = false;
     root.innerHTML = '<div class="sheet-scrim" data-action="close-sheet"></div>' +
       '<div class="sheet-panel" role="dialog" aria-modal="true" aria-label="' + esc(opts.title || 'Options') + '">' +
@@ -1715,15 +1692,15 @@
 
   function openPrivacy() {
     var sections = [
-      ['Your media stays on your device', 'Gallery reads the photos and videos you choose directly from your device or browser storage. Nothing is uploaded, synced, or shared with anyone. There are no accounts and no analytics.'],
-      ['Local storage', 'Your settings, album pins, playback progress, and preview thumbnails are saved in your browser’s local storage on this device. Clearing site data or uninstalling the app removes them.'],
-      ['Permissions', 'Folder access is used only to list and display media files you explicitly pick. Camera access is used only when you tap the camera button to take a photo.'],
+      ['Your media stays on your device', 'Gallery reads the photos and videos you choose directly from your device storage. Nothing is uploaded, synced, or shared with anyone. There are no accounts and no analytics.'],
+      ['Local storage', 'Your settings, pinned albums, album covers, playback progress, and preview thumbnails are saved in the app’s local storage on this device. Uninstalling the app or clearing its data removes them.'],
+      ['Permissions', 'Gallery opens your device’s system file picker when you choose files or a folder, and opens the camera app only when you take a photo. It does not request broad storage or all-files access, and the Android app declares no internet permission.'],
       ['No ads, no tracking', 'Gallery contains no advertising SDKs, trackers, or third-party network requests. The app works fully offline.'],
-      ['Your choices', 'You can remove saved folders from your browser’s site settings, clear cached previews in Settings, or empty Trash at any time.']
+      ['Your choices', 'You can clear cached previews in Settings, empty Trash at any time, or remove the app to delete all locally stored data.']
     ];
     openSheet({
       title: 'Privacy Policy',
-      subtitle: 'Effective December 2026 · Gallery v1.2.1',
+      subtitle: 'Effective December 2026 · Gallery v' + APP_VERSION,
       body: '<div class="help-list">' + sections.map(function (s) {
         return '<div class="help-item"><p class="help-q">' + escHtml(s[0]) + '</p><p class="help-a">' + escHtml(s[1]) + '</p></div>';
       }).join('') + '</div>',
@@ -1732,12 +1709,13 @@
   }
 
   function openAbout() {
+    var isAndroid = !!(window.AndroidGallery && typeof window.AndroidGallery.launchShare === 'function');
     openSheet({
       title: 'App Version',
-      subtitle: 'Gallery v1.2.1',
+      subtitle: 'Gallery v' + APP_VERSION,
       body: '<div class="info-list">' +
-        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v1.2.1</span></div>' +
-        '<div class="info-row"><span class="info-label">Build</span><span class="info-value">Offline web edition</span></div>' +
+        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v' + APP_VERSION + '</span></div>' +
+        '<div class="info-row"><span class="info-label">Platform</span><span class="info-value">' + (isAndroid ? 'Android app' : 'Web app') + '</span></div>' +
         '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
         '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
         '</div>',
@@ -1745,58 +1723,19 @@
     });
   }
 
-  function openRate() {
-    var captions = ['Tap a star to rate', 'We can do better — tell us what to improve.', 'Thanks for your feedback.', 'Thanks! Tell us how to make Gallery better.', 'Great! Tell us what you like.', 'Thank you for loving Gallery!'];
-    openSheet({
-      title: 'Rate Us',
-      subtitle: 'How has your experience with Gallery been?',
-      body: '<div class="rate-stars">' + [1, 2, 3, 4, 5].map(function (n) {
-        return '<button class="rate-star" type="button" data-action="rate-star" data-star="' + n + '" aria-label="' + n + ' star' + (n > 1 ? 's' : '') + '">' + mi('star') + '</button>';
-      }).join('') + '</div><p class="rate-caption" id="rate-caption">' + captions[0] + '</p>',
-      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Not now</button><button class="sheet-btn filled" type="button" data-action="rate-send" disabled>Send feedback</button>'
-    });
-    State.sheet.rating = 0;
-    State.sheet.onStar = function (n) {
-      State.sheet.rating = n;
-      $$('.rate-star').forEach(function (b) { b.classList.toggle('on', Number(b.dataset.star) <= n); });
-      var cap = $('#rate-caption'); if (cap) cap.textContent = captions[n] || '';
-      var send = $('[data-action="rate-send"]'); if (send) send.disabled = false;
-    };
-    State.sheet.onSend = function () {
-      var n = State.sheet.rating || 0;
-      closeSheet();
-      openFeedback(n >= 4 ? 'I rated Gallery ' + n + ' stars. ' : 'I rated Gallery ' + n + ' stars. ');
-    };
-  }
-
-  function openFeedback(prefill) {
-    openSheet({
-      title: 'Feedback',
-      subtitle: 'Tell us what you love, what is missing, or what could be better. Your message stays on this device.',
-      body: '<textarea id="feedback-text" class="sheet-textarea" placeholder="Write your feedback…" maxlength="2000">' + escHtml(prefill || '') + '</textarea>',
-      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button><button class="sheet-btn filled" type="button" data-action="feedback-send">Send</button>'
-    });
-    State.sheet.onSendFeedback = function () {
-      var ta = $('#feedback-text');
-      var text = ta ? ta.value.trim() : '';
-      if (!text) { toast('Please write a message first'); return false; }
-      closeSheet();
-      toast('Thanks for your feedback!');
-      return true;
-    };
-  }
-
   function openHelp() {
     var faqs = [
-      ['How do I add my photos and videos?', 'Open Photos or Albums and tap Choose folder or Select files. Nothing is uploaded — your media stays on this device. You can also drag and drop files or folders onto the window, or tap the camera icon to take a photo.'],
-      ['Why are some files missing?', 'Gallery shows image and video formats your browser can decode. Formats such as HEIC, RAW, or unusual codecs may be skipped. Duplicate files are added only once.'],
+      ['How do I add my photos and videos?', 'Open Photos or Albums and tap Choose folder or Select files. On Android this opens the system file picker. Nothing is uploaded — your media stays on this device. You can also tap the camera button to take a photo with your device’s camera.'],
+      ['Why are some files missing?', 'Gallery shows image and video formats your device can decode. Formats such as HEIC, RAW, or unusual codecs may be skipped. Duplicate files are added only once.'],
       ['How does Trash work?', 'Deleted items are kept in Trash for the retention period set in Settings, then removed automatically. Open Trash from Settings to restore items or delete them forever.'],
       ['How do I pin an album?', 'Press and hold an album in Albums, then choose Pin to top. Pinned albums stay ahead of the rest.'],
+      ['How do I set an album cover?', 'Open any photo in the album, open More options and choose Set as cover. The chosen photo becomes that album’s cover.'],
       ['How do I start a slideshow?', 'Open any photo and tap Slideshow. Change the interval, transition, and random play in Settings. Tap the screen to stop a slideshow.'],
       ['How do I use the viewer?', 'Swipe left or right to move between items, pinch or double-tap to zoom, and swipe down to close. Videos keep their last playback position when Remember the last playback progress is on. While watching a video, double-tap the left or right side of the screen to rewind or fast-forward.'],
       ['How do I find my favorites?', 'Tap the heart on any photo or video in the viewer or selection bar. Favorites appear as a dedicated card at the start of Albums and in the Photos menu.'],
+      ['How do I edit a photo?', 'Open a photo, open More options and choose Edit. Rotate, flip, apply a filter, then tap Save copy to keep the original and save the edited photo as a new item.'],
       ['How do I change the grid size?', 'In selection mode open the menu and choose Column count, or set it from Settings. You can pick between 1 and 10 columns.'],
-      ['Where is my data stored?', 'Everything — media, previews, and settings — is stored locally in your browser on this device. Gallery has no servers, no accounts, and no ads.']
+      ['Where is my data stored?', 'Everything — media, previews, and settings — is stored locally in this app on this device. Gallery has no servers, no accounts, and no ads.']
     ];
     openSheet({
       title: 'Help & Tips',
@@ -1848,12 +1787,9 @@
     }
     if (item.kind === 'video' && item.duration) rows.push(['Duration', Media.formatDuration(item.duration)]);
     rows.push(['Last Modified', formatInfoStamp(item.date)]);
-    rows.push(['Date taken', formatInfoStamp(item.date)]);
+    rows.push(['Date Added', formatInfoStamp(item.addedAt || item.date)]);
     var rot = v.rotations && v.rotations[item.id];
     if (rot) rows.push(['Rotation', rot + '°']);
-    if (item.camera) rows.push(['Camera', item.camera]);
-    if (item.exif) rows.push(['EXIF', item.exif]);
-    if (item.latitude != null && item.longitude != null) rows.push(['GPS', item.latitude + ', ' + item.longitude]);
     el.innerHTML = rows.map(function (r) {
       return '<div class="vi-row"><span class="vi-label">' + escHtml(r[0]) + ':</span> <span class="vi-value">' + escHtml(r[1]) + '</span></div>';
     }).join('');
@@ -1888,30 +1824,34 @@
       items: [
         { value: 'colcount', label: 'Column count' },
         { value: 'slideshow', label: 'Slide show' },
-        { value: 'exclude-video', label: 'Exclude video' },
+        { value: 'exclude-video', label: (s && s.excludeVideo ? '✓ ' : '') + 'Exclude video' },
         { value: 'trash', label: 'Trash' }
       ],
       onPick: async function (val) {
         if (val === 'colcount') return openColumnCountSheet();
-        else if (val === 'slideshow') { if (s) { s.slideshow = !s.slideshow; toast(s.slideshow ? 'Slideshow will play across the selection' : 'Slideshow off for the selection'); renderAll(true); } }
-        else if (val === 'exclude-video') { if (s) { s.excludeVideo = !s.excludeVideo; toast(s.excludeVideo ? 'Videos will be excluded from the selection' : 'Videos included in the selection'); renderAll(true); } }
+        else if (val === 'slideshow') {
+          var playIds = selectedItems().map(function (i) { return i.id; });
+          if (!playIds.length) { toast('Select at least one item'); return; }
+          exitSelection(true);
+          openViewer(playIds, 0, 'media');
+          startSlideshow();
+        }
+        else if (val === 'exclude-video') {
+          if (s) {
+            s.excludeVideo = !s.excludeVideo;
+            if (s.excludeVideo) {
+              Array.from(s.ids).forEach(function (id) {
+                var it = State.byId.get(id);
+                if (it && it.kind === 'video') s.ids.delete(id);
+              });
+            }
+            toast(s.excludeVideo ? 'Videos will be excluded from the selection' : 'Videos included in the selection');
+            renderAll(true);
+          }
+        }
         else if (val === 'trash') { State.selection = null; openTrash(); }
       }
     });
-  }
-
-  function dismissOnboarding() {
-    var el = $('#onboarding');
-    if (el) el.hidden = true;
-    try { window.localStorage.setItem('gallery-onboarding-seen', '1'); } catch (e) {}
-  }
-
-  function showOnboarding() {
-    try {
-      if (window.localStorage && window.localStorage.getItem('gallery-onboarding-seen')) return;
-    } catch (e) {}
-    var el = $('#onboarding');
-    if (el) el.hidden = false;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1958,12 +1898,6 @@
         return openOptionSheet('trashRetentionDays', 'Trash File Retention Period', [10, 30, 60].map(function (n) {
           return { value: String(n), label: n + ' days', desc: n === 60 ? 'Default' : '' };
         }));
-      case 'fileConflict':
-        return openOptionSheet('fileConflict', 'File already exists when copying/moving', [
-          { value: 'keep_both', label: 'Keep both', desc: 'Keep both files without replacing anything' },
-          { value: 'replace', label: 'Replace', desc: 'Overwrite the existing file' },
-          { value: 'skip', label: 'Skip', desc: 'Keep the existing file and skip the new one' }
-        ]);
       case 'excludeFolders':
         return openExcludeSheet();
       case 'videoLoop':
@@ -2001,12 +1935,10 @@
         return openClearCache();
       case 'privacyPolicy':
         return openPrivacy();
-      case 'rateUs':
-        return openRate();
+      case 'help':
+        return openHelp();
       case 'appVersion':
         return openAbout();
-      case 'feedback':
-        return openFeedback('');
     }
   }
 
@@ -2133,7 +2065,7 @@
     var s = State.selection;
     if (!s) return [];
     var out = [];
-    s.ids.forEach(function (id) { var it = State.byId.get(id); if (it) out.push(it); });
+    s.ids.forEach(function (id) { var it = State.byId.get(id); if (it && !(s.excludeVideo && it.kind === 'video')) out.push(it); });
     return out;
   }
 
@@ -2187,10 +2119,10 @@
       try {
         toast('Preparing to share…', null, null, 1600);
         await shareViaNative(items);
-        return;
       } catch (err) {
-        /* fall through to web share/download */
+        toast('Could not open the share sheet');
       }
+      return;
     }
 
     var files = items.map(function (i) {
@@ -2243,6 +2175,7 @@
       zoom: { scale: 1, tx: 0, ty: 0 },
       rotations: {},
       info: false,
+      showFilename: false,
       currentVideo: null,
       videoSaveAt: 0
     };
@@ -2250,12 +2183,7 @@
     viewerEl.setAttribute('aria-hidden', 'false');
     viewerEl.classList.toggle('max-brightness', !!State.settings.maxBrightness);
     document.body.classList.add('viewer-open');
-    renderAllBottomForViewer();
     viewerShow(index, { anim: 'none', initial: true });
-  }
-
-  function renderAllBottomForViewer() {
-    /* placeholder so opening viewer never leaves stale selection UI */
   }
 
   function renderViewerTop() {
@@ -2327,6 +2255,7 @@
     hideViewerInfo();
     var item = currentViewerItem();
     if (!item) { closeViewer(); return; }
+    updateViewerFilename();
     viewerEl.classList.remove('chrome-hidden');
     wrapEl.style.transition = 'none';
     wrapEl.style.transform = '';
@@ -2700,24 +2629,50 @@
       items: [
         { value: 'copy-to', label: 'Copy to' },
         { value: 'move-to', label: 'Move to' },
-        { value: 'open-with', label: 'Open with' },
-        { value: 'crop-rotate', label: 'Crop/Rotate' },
         { value: 'edit', label: 'Edit' },
         { value: 'rename', label: 'Rename' },
-        { value: 'set-as', label: 'Set as' },
-        { value: 'print', label: 'Print' },
-        { value: 'show-on-map', label: 'Show on map' },
-        { value: 'show-filename', label: 'Show filename' }
+        { value: 'set-as-cover', label: 'Set as cover' },
+        { value: 'filename', label: v.showFilename ? 'Hide filename' : 'Show filename' }
       ],
       onPick: async function (val) {
         if (val === 'copy-to' || val === 'move-to') return openAlbumTargetSheet(val === 'copy-to');
-        else if (val === 'edit' || val === 'crop-rotate') return openQuickEditor(item);
+        else if (val === 'edit') return openQuickEditor(item);
         else if (val === 'rename') return openRenameSheet(item);
-        else if (val === 'set-as') return setAsCover(item);
-        else if (val === 'show-filename') return openFilenameSheet(item);
-        else if (val === 'open-with' || val === 'print' || val === 'show-on-map') toast('Not available in this edition');
+        else if (val === 'set-as-cover') return setAsCover(item);
+        else if (val === 'filename') return toggleViewerFilename();
       }
     });
+  }
+
+  async function toggleViewerFilename() {
+    var v = State.viewer;
+    if (!v) return;
+    v.showFilename = !v.showFilename;
+    updateViewerFilename();
+    toast(v.showFilename ? 'Filename shown' : 'Filename hidden');
+  }
+
+  function updateViewerFilename() {
+    var v = State.viewer;
+    var el = $('#viewer-filename');
+    if (!el) return;
+    var item = currentViewerItem();
+    var show = !!(v && v.showFilename && item);
+    el.hidden = !show;
+    el.textContent = show ? (item.name || '') : '';
+  }
+
+  function uniqueAlbumName(album, name) {
+    var taken = new Set(liveItems().filter(function (i) { return i.album === album; }).map(function (i) { return i.name; }));
+    if (!taken.has(name)) return name;
+    var dot = name.lastIndexOf('.');
+    var base = dot > 0 ? name.slice(0, dot) : name;
+    var ext = dot > 0 ? name.slice(dot) : '';
+    for (var n = 1; n < 10000; n++) {
+      var candidate = base + ' (' + n + ')' + ext;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return base + ' (' + Date.now() + ')' + ext;
   }
 
   function openAlbumTargetSheet(isCopy) {
@@ -2727,14 +2682,33 @@
       return '<button class="opt-btn" type="button" data-action="album-target" data-album="' + esc(a.name) + '" data-copy="' + (isCopy ? '1' : '0') + '">' +
         '<span class="opt-label">' + escHtml(a.name) + '</span></button>';
     }).join('');
-    openSheet({ title: 'Choose album', body: body });
+    openSheet({ title: isCopy ? 'Copy to' : 'Move to', body: body });
     State.sheet.onPick = async function (val) {
       var item = currentViewerItem();
       if (!item) return;
-      item.album = val;
-      await Store.putItems([item]);
-      closeSheet();
-      toast((isCopy ? 'Copied to' : 'Moved to') + ' “' + val + '”');
+      if (isCopy) {
+        var name = uniqueAlbumName(val, item.name || 'file');
+        var copy = {
+          id: Media.hash([item.id, val, name, Date.now(), Math.random()].join('|')),
+          name: name, kind: item.kind, mime: item.mime, size: item.size,
+          date: item.date, addedAt: Date.now(), album: val,
+          width: item.width, height: item.height, duration: item.duration,
+          favorite: false, source: item.source || 'copy', blob: item.blob
+        };
+        await Store.putItem(copy);
+        State.items.push(copy);
+        rebuildIndex();
+        closeSheet();
+        renderAll(true);
+        toast('Copied to “' + val + '”');
+      } else {
+        if (item.album === val) { closeSheet(); return; }
+        item.album = val;
+        await Store.putItems([item]);
+        closeSheet();
+        renderAll(true);
+        toast('Moved to “' + val + '”');
+      }
     };
   }
 
@@ -2755,26 +2729,48 @@
     { id: 'vignette', label: 'Vignette', css: 'contrast(1.08) brightness(0.95)' }
   ];
 
-  function openQuickEditor(item) {
+  async function openQuickEditor(item) {
     if (!item || item.kind !== 'image' || !item.blob) { toast('Editing is only available for photos'); return; }
-    State.editor = { item: item, rot: 0, flipH: false, flipV: false, filter: 'original' };
-    var src = urlFor('f:' + item.id, item.blob);
+    var ed = { item: item, rot: 0, flipH: false, flipV: false, filter: 'original', saving: false };
+    State.editor = ed;
+    var thumb = await Store.getThumb(item.id).catch(function () { return null; });
+    var fullSrc = urlFor('f:' + item.id, item.blob);
+    var src = thumb && thumb.blob ? urlFor('t:' + item.id, thumb.blob) : fullSrc;
     var chips = EDITOR_FILTERS.map(function (f) {
       return '<button class="ed-chip' + (f.id === 'original' ? ' selected' : '') + '" type="button" data-action="ed-filter" data-filter="' + f.id + '">' + escHtml(f.label) + '</button>';
     }).join('');
     openSheet({
       title: 'Edit',
-      body: '<div class="ed-wrap"><img id="ed-preview" class="ed-preview" src="' + esc(src) + '" alt=""></div>' +
-        '<div class="ed-row">' +
-          '<button class="ed-btn" type="button" data-action="ed-rotate-left"><span class="mi flip-x">rotate_right</span>Rotate left</button>' +
-          '<button class="ed-btn" type="button" data-action="ed-rotate-right">' + mi('rotate_right') + 'Rotate right</button>' +
-          '<button class="ed-btn" type="button" data-action="ed-flip-h">' + Icons.flipGlyph(false) + 'Flip H</button>' +
-          '<button class="ed-btn" type="button" data-action="ed-flip-v">' + Icons.flipGlyph(true) + 'Flip V</button>' +
-        '</div><div class="ed-filters">' + chips + '</div>',
+      body: '<div class="ed-body">' +
+          '<div class="ed-wrap"><img id="ed-preview" class="ed-preview" src="' + esc(src) + '" alt=""></div>' +
+          '<div class="ed-row">' +
+            '<button class="ed-btn" type="button" data-action="ed-rotate-left"><span class="mi flip-x">rotate_right</span><span>Rotate left</span></button>' +
+            '<button class="ed-btn" type="button" data-action="ed-rotate-right">' + mi('rotate_right') + '<span>Rotate right</span></button>' +
+            '<button class="ed-btn" type="button" data-action="ed-flip-h">' + Icons.flipGlyph(false) + '<span>Flip H</span></button>' +
+            '<button class="ed-btn" type="button" data-action="ed-flip-v">' + Icons.flipGlyph(true) + '<span>Flip V</span></button>' +
+          '</div>' +
+          '<div class="ed-filters">' + chips + '</div>' +
+        '</div>',
       actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button>' +
         '<button class="sheet-btn filled" type="button" data-action="ed-save">Save copy</button>'
     });
     State.sheet.onClose = function () { State.editor = null; };
+    var preview = $('#ed-preview');
+    if (preview) {
+      preview.addEventListener('load', function () {
+        if (State.editor === ed) updateEditorPreview();
+      });
+      preview.addEventListener('error', function () {
+        if (preview.dataset.fallback === '1' || preview.src === fullSrc) {
+          var wrap = preview.parentElement;
+          if (wrap) wrap.innerHTML = '<div class="ed-error">Could not preview this image</div>';
+          return;
+        }
+        preview.dataset.fallback = '1';
+        preview.src = fullSrc;
+      });
+      if (preview.complete && preview.naturalWidth) updateEditorPreview();
+    }
   }
 
   function updateEditorPreview() {
@@ -2783,28 +2779,60 @@
     var img = $('#ed-preview');
     if (!img) return;
     var f = EDITOR_FILTERS.filter(function (x) { return x.id === ed.filter; })[0] || EDITOR_FILTERS[0];
+    var swap = ed.rot % 180 !== 0;
+    var wrap = img.parentElement;
+    var iw = img.naturalWidth, ih = img.naturalHeight;
+    if (wrap && iw && ih) {
+      var aw = Math.max(40, (wrap.clientWidth || 320) - 16);
+      var ah = Math.max(40, (wrap.clientHeight || 240) - 16);
+      var rw = swap ? ih : iw;
+      var rh = swap ? iw : ih;
+      var fit = Math.min(aw / rw, ah / rh);
+      img.style.width = Math.max(1, Math.round(iw * fit)) + 'px';
+      img.style.height = Math.max(1, Math.round(ih * fit)) + 'px';
+    }
     img.style.transform = 'rotate(' + ed.rot + 'deg) scale(' + (ed.flipH ? -1 : 1) + ',' + (ed.flipV ? -1 : 1) + ')';
     img.style.filter = f.css === 'none' ? '' : f.css;
   }
 
   async function saveEditorCopy() {
     var ed = State.editor;
-    if (!ed) return;
+    if (!ed || ed.saving) return;
+    ed.saving = true;
     var item = ed.item;
-    var img = $('#ed-preview');
-    if (!img || !img.naturalWidth) { toast('Image is still loading'); return; }
+    var saveBtn = $('[data-action="ed-save"]', sheetRoot);
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+    function resetSave() {
+      ed.saving = false;
+      if (saveBtn && document.body.contains(saveBtn)) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save copy';
+      }
+    }
+    var preview = $('#ed-preview');
+    if (preview) updateEditorPreview();
+    var fullSrc = urlFor('f:' + item.id, item.blob);
+    var img = await new Promise(function (resolve) {
+      var im = new Image();
+      im.onload = function () { resolve(im); };
+      im.onerror = function () { resolve(null); };
+      im.src = fullSrc;
+      if (im.complete && im.naturalWidth) resolve(im);
+    });
+    if (!img || !img.naturalWidth) { resetSave(); toast('Could not load this image'); return; }
     var iw = img.naturalWidth, ih = img.naturalHeight;
     var swap = ed.rot % 180 !== 0;
     var cw = swap ? ih : iw, ch = swap ? iw : ih;
     var canvas = document.createElement('canvas');
     canvas.width = cw; canvas.height = ch;
     var ctx = canvas.getContext('2d');
+    if (!ctx) { resetSave(); toast('Could not edit this image'); return; }
     var f = EDITOR_FILTERS.filter(function (x) { return x.id === ed.filter; })[0] || EDITOR_FILTERS[0];
     ctx.translate(cw / 2, ch / 2);
     ctx.rotate(ed.rot * Math.PI / 180);
     ctx.scale(ed.flipH ? -1 : 1, ed.flipV ? -1 : 1);
     if (f.css !== 'none' && 'filter' in ctx) ctx.filter = f.css;
-    try { ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih); } catch (e) { toast('Could not edit this image'); return; }
+    try { ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih); } catch (e) { resetSave(); toast('Could not edit this image'); return; }
     if (ed.filter === 'vignette') {
       ctx.filter = 'none';
       var g = ctx.createRadialGradient(0, 0, Math.min(cw, ch) * 0.25, 0, 0, Math.max(cw, ch) * 0.72);
@@ -2814,7 +2842,7 @@
       ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
     }
     var blob = await new Promise(function (resolve) { canvas.toBlob(function (b) { resolve(b); }, 'image/jpeg', 0.92); });
-    if (!blob) { toast('Failed to save image'); return; }
+    if (!blob) { resetSave(); toast('Failed to save image'); return; }
     var base = String(item.name || 'photo').replace(/\.[^.]+$/, '');
     var newId = Media.hash([item.id, Date.now(), 'edited'].join('|'));
     var newItem = {
@@ -2822,7 +2850,13 @@
       date: Date.now(), addedAt: Date.now(), album: item.album || 'Imports', width: cw, height: ch,
       favorite: false, source: 'edit', blob: blob
     };
-    await Store.putItem(newItem);
+    try {
+      await Store.putItem(newItem);
+    } catch (e) {
+      resetSave();
+      toast('Could not save image');
+      return;
+    }
     State.items.push(newItem);
     rebuildIndex();
     State.editor = null;
@@ -2851,28 +2885,17 @@
     };
   }
 
-  function setAsCover(item) {
+  async function setAsCover(item) {
     if (!item || !item.album) { toast('This item has no album'); return; }
     var a = getAlbums().filter(function (x) { return x.name === item.album; })[0];
     if (!a) { toast('Album not found'); return; }
-    a.cover = item;
-    toast('“' + item.name + '” set as the cover of “' + a.name + '”');
+    State.settings.albumCovers = State.settings.albumCovers || {};
+    State.settings.albumCovers[item.album] = item.id;
+    await commitSettings();
+    renderAll(true);
+    toast('“' + item.name + '” set as the cover of “' + item.album + '”');
   }
 
-  function openFilenameSheet(item) {
-    var rows = [
-      ['Name', item.name],
-      ['Size', Media.formatBytes(item.size || 0)]
-    ];
-    if (item.relPath) rows.push(['Path', item.relPath]);
-    openSheet({
-      title: 'File info',
-      body: '<div class="info-list">' + rows.map(function (r) {
-        return '<div class="info-row"><span class="info-label">' + escHtml(r[0]) + '</span><span class="info-value">' + escHtml(r[1]) + '</span></div>';
-      }).join('') + '</div>',
-      actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
-    });
-  }
 
   async function viewerShare() {
     var item = currentViewerItem();
@@ -3224,7 +3247,6 @@
       case 'open-trash': openTrash(); return;
       case 'empty-trash': confirmEmptyTrash(); return;
       case 'open-help': openHelp(); return;
-      case 'open-rate-us': openRate(); return;
       case 'open-adfree': openAdFree(); return;
       case 'toggle-select-mode': {
         if (State.selection) { exitSelection(); }
@@ -3248,19 +3270,6 @@
         if (rs) rs();
         return;
       }
-      case 'cam-mode': cameraState.mode = el.dataset.mode; renderCameraView(); return;
-      case 'cam-zoom': cameraState.zoom = el.dataset.zoom; renderCameraView(); return;
-      case 'cam-flash': cameraState.flash = !cameraState.flash; renderCameraView(); return;
-      case 'cam-gallery': chooseFolder(); return;
-      case 'cam-shutter': { var cp = $('#camera-picker'); if (cp) { cp.value = ''; cp.click(); } return; }
-      case 'close-camera': { var cv = $('#camera-view'); if (cv) cv.hidden = true; return; }
-      case 'onboarding-allow': {
-        var ob = window.AndroidGallery;
-        if (ob && ob.requestPermission) { try { ob.requestPermission(); } catch (e) {} }
-        dismissOnboarding();
-        return;
-      }
-      case 'onboarding-dont': dismissOnboarding(); return;
       case 'popup-pick': {
         var popFn = State.sheet && State.sheet.onPopupPick;
         var popVal = el.dataset.value;
@@ -3316,18 +3325,6 @@
         var saveFn = State.sheet && State.sheet.onSaveExclude;
         closeSheet();
         if (saveFn) await saveFn();
-        return;
-      }
-      case 'rate-star': {
-        if (State.sheet && State.sheet.onStar) State.sheet.onStar(Number(el.dataset.star));
-        return;
-      }
-      case 'rate-send': {
-        if (State.sheet && State.sheet.onSend) State.sheet.onSend();
-        return;
-      }
-      case 'feedback-send': {
-        if (State.sheet && State.sheet.onSendFeedback) State.sheet.onSendFeedback();
         return;
       }
       case 'cancel-import':
@@ -3613,7 +3610,6 @@
     else history.pushState({ route: State.route }, '');
 
     State.ready = true;
-    showOnboarding();
     renderAll(false);
     registerServiceWorker();
     setInterval(function () { purgeExpiredTrash().catch(function () {}); }, 3600000);

@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
@@ -29,10 +30,12 @@ import java.util.ArrayList;
 
 public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final int CAMERA_REQUEST = 1002;
     private static final String START_URL = "https://appassets.androidplatform.net/assets/www/index.html";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private Uri cameraOutputUri;
 
     /* Native share state (bridge calls arrive on a WebView background thread). */
     private final ArrayList<Uri> shareUris = new ArrayList<>();
@@ -89,6 +92,9 @@ public class MainActivity extends Activity {
                     filePathCallback.onReceiveValue(null);
                 }
                 filePathCallback = callback;
+                if (params.isCaptureEnabled() && launchCamera()) {
+                    return true;
+                }
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
@@ -262,6 +268,23 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean launchCamera() {
+        try {
+            if (shareDir == null) shareDir = new File(getCacheDir(), "share");
+            if (!shareDir.exists()) shareDir.mkdirs();
+            File out = File.createTempFile("camera_", ".jpg", shareDir);
+            cameraOutputUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", out);
+            Intent capture = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            capture.putExtra(MediaStore.EXTRA_OUTPUT, cameraOutputUri);
+            capture.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(capture, CAMERA_REQUEST);
+            return true;
+        } catch (Exception e) {
+            cameraOutputUri = null;
+            return false;
+        }
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
@@ -270,6 +293,15 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == CAMERA_REQUEST) {
+            Uri out = resultCode == RESULT_OK ? cameraOutputUri : null;
+            cameraOutputUri = null;
+            if (filePathCallback != null) {
+                filePathCallback.onReceiveValue(out != null ? new Uri[] { out } : null);
+                filePathCallback = null;
+            }
+            return;
+        }
         if (requestCode == FILE_CHOOSER_REQUEST) {
             if (filePathCallback == null) {
                 super.onActivityResult(requestCode, resultCode, data);
