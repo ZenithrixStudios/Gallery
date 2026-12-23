@@ -6,10 +6,11 @@ A fast, private, fully offline photo and video gallery. Free and open source und
 
 ## Features
 
-- **Photos** tab with media grouped by date (`Today`, `Yesterday`, older dates), 3-column grid and video duration badges
-- **Videos** tab and **Albums** tab with cover cards, item counts and pinned albums
+- **Photos** tab with media grouped by date (`Today`, `Yesterday`, `Fri, Dec 18`), 4-column grid and video duration badges
+- **Videos** tab and **Albums** tab with square cover cards, item counts and pinned albums
 - **Album detail** with 4-column grid or list layout and video badges
-- **Full-screen viewer** with swipe, pinch/double-tap/wheel zoom, slideshow (interval, transition, random play), video loop modes and remembered playback progress
+- **Full-screen viewer** with swipe, pinch/double-tap/wheel zoom, rotation, slideshow (interval, transition, random play), video loop modes and remembered playback progress
+- **Overlay details** with name, size, path, resolution, dates and camera info
 - **Import** from folders, multiple files, camera capture, drag & drop, and rescan of saved folders
 - **Search, sorting, multi-select, favorites, share/download**
 - **Trash** with configurable retention period, restore, delete forever and auto-purge

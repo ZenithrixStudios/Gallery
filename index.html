@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-  <meta name="theme-color" content="#121212">
+  <meta name="theme-color" content="#ffffff">
   <meta name="color-scheme" content="dark light">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -23,21 +23,31 @@
 
   <nav id="tabbar" class="tabbar" aria-label="Main navigation"></nav>
   <div id="selection-bar" class="selection-bar" hidden aria-label="Selection actions"></div>
+  <div id="onboarding" class="onboarding" hidden>
+    <div class="onboarding-card" role="dialog" aria-modal="true" aria-label="Allow Gallery to access photos and videos on this device?">
+      <div class="onboarding-body">
+        <span class="onboarding-icon mi">photo_library</span>
+        <p class="onboarding-text">Allow Gallery to access photos and videos on this device?</p>
+      </div>
+      <div class="onboarding-actions">
+        <button class="onboarding-btn" data-action="onboarding-allow" type="button">Allow</button>
+        <button class="onboarding-btn" data-action="onboarding-dont" type="button">Don&#39;t allow</button>
+      </div>
+    </div>
+  </div>
+  <div id="camera-view" class="camera-view" hidden></div>
 
   <div id="viewer" class="viewer" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-label="Media viewer">
     <div class="viewer-top">
       <button class="icon-btn viewer-btn" type="button" data-action="close-viewer" aria-label="Back">
         <span class="mi">arrow_back</span>
       </button>
-      <div class="viewer-title">
-        <div id="viewer-name" class="viewer-name"></div>
-        <div id="viewer-sub" class="viewer-sub"></div>
-      </div>
-      <button class="icon-btn viewer-btn" type="button" id="viewer-fav" data-action="viewer-favorite" aria-label="Favorite">
-        <span class="mi">favorite</span>
+      <div id="viewer-counter" class="viewer-counter" aria-live="polite"></div>
+      <button class="icon-btn viewer-btn" type="button" data-action="viewer-rotate" aria-label="Rotate">
+        <span class="mi">screen_rotation</span>
       </button>
-      <button class="icon-btn viewer-btn" type="button" data-action="viewer-menu" aria-label="More options">
-        <span class="mi">more_vert</span>
+      <button class="icon-btn viewer-btn viewer-slideshow-btn" type="button" data-action="viewer-slideshow" aria-label="Slideshow">
+        <span class="mi">image</span>
       </button>
     </div>
 
@@ -59,19 +69,13 @@
     </div>
 
     <div id="viewer-bottom" class="viewer-bottom">
-      <button class="viewer-action" type="button" data-action="viewer-share">
-        <span class="mi">share</span><span>Share</span>
-      </button>
-      <button class="viewer-action" type="button" data-action="viewer-slideshow">
-        <span class="mi">slideshow</span><span>Slideshow</span>
-      </button>
-      <button class="viewer-action" type="button" data-action="viewer-delete">
-        <span class="mi">delete</span><span>Delete</span>
-      </button>
-      <button class="viewer-action" type="button" data-action="viewer-info">
-        <span class="mi">info</span><span>Details</span>
-      </button>
+      <button class="viewer-action" type="button" data-action="viewer-favorite" aria-label="Favorite"><span class="mi">favorite</span></button>
+      <button class="viewer-action" type="button" data-action="viewer-share" aria-label="Share"><span class="mi">share</span></button>
+      <button class="viewer-action" type="button" data-action="viewer-delete" aria-label="Delete"><span class="mi">delete</span></button>
+      <button class="viewer-action" type="button" data-action="viewer-info" aria-label="Info"><span class="mi">info</span></button>
+      <button class="viewer-action" type="button" data-action="viewer-menu" aria-label="More options"><span class="mi">more_vert</span></button>
     </div>
+    <div id="viewer-info" class="viewer-info" data-action="viewer-info-close" hidden></div>
   </div>
 
   <div id="sheet-root" class="sheet-root" hidden></div>

@@ -18,11 +18,11 @@
   ];
 
   var DEFAULT_SETTINGS = {
-    themeMode: 'dark',            // dark | light | system
+    themeMode: 'auto',            // dark | light | system | auto
     themeColor: '#03A9F4',        // bright swatch; matching accent comes from THEME_COLORS
     trashEnabled: true,
-    trashRetentionDays: 10,
-    mediaManagement: true,
+    trashRetentionDays: 60,
+    mediaManagement: false,
     keepModified: true,
     fileConflict: 'keep_both',    // keep_both | replace | skip
     excludeFolders: [],
@@ -31,10 +31,11 @@
     videoLoop: 'all',             // all | one | off
     defaultSort: 'newest',        // newest | oldest | name_asc | name_desc | largest
     initialScreen: 'albums',      // albums | photos | videos | settings
+    columnCount: 4,               // grid columns: 2 | 3 | 4 | 5
     maxBrightness: false,
-    highestQuality: true,
-    slideshowInterval: 14,        // seconds
-    slideshowTransition: 'fade',  // fade | slide | zoom | none
+    highestQuality: false,
+    slideshowInterval: 3,         // seconds
+    slideshowTransition: 'natural', // natural | fade | slide | zoom | none
     slideshowRandom: false,
     cachePreviews: true,
     pinnedAlbums: [],
@@ -136,7 +137,9 @@
     if (!Array.isArray(out.excludeFolders)) out.excludeFolders = [];
     if (!out.videoProgress || typeof out.videoProgress !== 'object') out.videoProgress = {};
     // Guard against old or invalid values
-    if (['dark', 'light', 'system'].indexOf(out.themeMode) === -1) out.themeMode = 'dark';
+    if (['dark', 'light', 'system', 'auto'].indexOf(out.themeMode) === -1) out.themeMode = 'auto';
+    if (['2', '3', '4', '5'].indexOf(String(out.columnCount)) === -1) out.columnCount = 4;
+    if (['natural', 'fade', 'slide', 'zoom', 'none'].indexOf(out.slideshowTransition) === -1) out.slideshowTransition = 'natural';
     if (['albums', 'photos', 'videos', 'settings'].indexOf(out.initialScreen) === -1) out.initialScreen = 'albums';
     if (['all', 'one', 'off'].indexOf(out.videoLoop) === -1) out.videoLoop = 'all';
     if (typeof out.themeColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(out.themeColor)) out.themeColor = DEFAULT_SETTINGS.themeColor;
