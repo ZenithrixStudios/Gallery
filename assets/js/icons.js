@@ -72,11 +72,36 @@
     );
   }
 
+  /** Mirror/flip glyph for the built-in editor. vertical=true flips top-to-bottom. */
+  function flipGlyph(vertical) {
+    if (vertical) {
+      return '<svg class="act-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+        '<path d="M12 3v18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+        '<path d="M9 7L4 12l5 5V7zM15 7l5 5-5 5V7z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' +
+        '<path d="M4 4c4 5 12 5 16 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+        '</svg>';
+    }
+    return '<svg class="act-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<path d="M3 12h18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+      '<path d="M7 9l-5 3 5 3V9zM17 9l5 3-5 3V9z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>' +
+      '<path d="M4 5c5 3 5 11 0 14M20 5c-5 3-5 11 0 14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+      '</svg>';
+  }
+
+  /** Lightning bolt for camera flash state. */
+  function flashGlyph(on) {
+    return '<svg class="act-glyph" width="22" height="22" viewBox="0 0 24 24" fill="' + (on ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"' + (on ? '' : ' opacity="0.55"') + '>' +
+      '<path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/>' +
+      '</svg>';
+  }
+
   global.Icons = {
     mi: mi,
     sortGlyph: sortGlyph,
     crownVip: crownVip,
     pinGlyph: pinGlyph,
+    flipGlyph: flipGlyph,
+    flashGlyph: flashGlyph,
     escapeAttr: escapeAttr
   };
 })(window);

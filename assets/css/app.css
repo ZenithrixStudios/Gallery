@@ -2668,3 +2668,5 @@ html[data-theme='light'] .popup-menu {
   background: var(--accent);
   color: #fff;
 }
+.mi.flip-x { transform: scaleX(-1); }
+.ed-btn .act-glyph, .camera-ctl .act-glyph { flex: 0 0 auto; }

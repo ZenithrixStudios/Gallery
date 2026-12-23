@@ -805,7 +805,7 @@
       '<h2 class="section-head">About</h2>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="privacyPolicy"><span class="s-text"><span class="s-title">Privacy Policy</span></span></button>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="rateUs"><span class="s-text"><span class="s-title">Rate Us</span></span></button>' +
-      sRowSub('appVersion', 'App Version', 'v1.2.0') +
+      sRowSub('appVersion', 'App Version', 'v1.2.1') +
       '<button class="s-row" type="button" data-action="setting-open" data-key="feedback"><span class="s-text"><span class="s-title">Feedback</span></span></button>' +
       '</div>';
   }
@@ -1221,7 +1221,7 @@
       '<div class="camera-stage"><span class="mi camera-stage-icon">' + stageIcon + '</span></div>' +
       '<div class="camera-controls>' +
         '<button class="camera-ctl" type="button" data-action="cam-gallery" aria-label="Gallery"><span class="mi">' + mi('photo_library') + '</span></button>' +
-        '<button class="camera-ctl" type="button" data-action="cam-flash" aria-label="Flash toggle">' + (cameraState.flash ? mi('flash_on') : mi('flash_off')) + '</button>' +
+        '<button class="camera-ctl" type="button" data-action="cam-flash" aria-label="Flash toggle">' + Icons.flashGlyph(!!cameraState.flash) + '</button>' +
         '<button class="camera-zoom' + (cameraState.zoom === '1x' ? ' active' : '') + '" type="button" data-action="cam-zoom" data-zoom="1x">1x</button>' +
         '<button class="camera-zoom' + (cameraState.zoom === '2x' ? ' active' : '') + '" type="button" data-action="cam-zoom" data-zoom="2x">2x</button>' +
         '<button class="camera-shutter" type="button" data-action="cam-shutter" aria-label="Take photo"></button>' +
@@ -1723,7 +1723,7 @@
     ];
     openSheet({
       title: 'Privacy Policy',
-      subtitle: 'Effective December 2026 · Gallery v1.2.0',
+      subtitle: 'Effective December 2026 · Gallery v1.2.1',
       body: '<div class="help-list">' + sections.map(function (s) {
         return '<div class="help-item"><p class="help-q">' + escHtml(s[0]) + '</p><p class="help-a">' + escHtml(s[1]) + '</p></div>';
       }).join('') + '</div>',
@@ -1734,9 +1734,9 @@
   function openAbout() {
     openSheet({
       title: 'App Version',
-      subtitle: 'Gallery v1.2.0',
+      subtitle: 'Gallery v1.2.1',
       body: '<div class="info-list">' +
-        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v1.2.0</span></div>' +
+        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v1.2.1</span></div>' +
         '<div class="info-row"><span class="info-label">Build</span><span class="info-value">Offline web edition</span></div>' +
         '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
         '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
@@ -2766,10 +2766,10 @@
       title: 'Edit',
       body: '<div class="ed-wrap"><img id="ed-preview" class="ed-preview" src="' + esc(src) + '" alt=""></div>' +
         '<div class="ed-row">' +
-          '<button class="ed-btn" type="button" data-action="ed-rotate-left">' + mi('rotate_left') + 'Rotate left</button>' +
+          '<button class="ed-btn" type="button" data-action="ed-rotate-left"><span class="mi flip-x">rotate_right</span>Rotate left</button>' +
           '<button class="ed-btn" type="button" data-action="ed-rotate-right">' + mi('rotate_right') + 'Rotate right</button>' +
-          '<button class="ed-btn" type="button" data-action="ed-flip-h">' + mi('flip') + 'Flip H</button>' +
-          '<button class="ed-btn" type="button" data-action="ed-flip-v">' + mi('flip') + 'Flip V</button>' +
+          '<button class="ed-btn" type="button" data-action="ed-flip-h">' + Icons.flipGlyph(false) + 'Flip H</button>' +
+          '<button class="ed-btn" type="button" data-action="ed-flip-v">' + Icons.flipGlyph(true) + 'Flip V</button>' +
         '</div><div class="ed-filters">' + chips + '</div>',
       actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button>' +
         '<button class="sheet-btn filled" type="button" data-action="ed-save">Save copy</button>'
