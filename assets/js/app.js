@@ -26,7 +26,7 @@
     { value: 'largest', label: 'Largest first' }
   ];
   var CONFLICT_LABELS = { keep_both: 'Keep both', replace: 'Replace', skip: 'Skip' };
-  var LOOP_LABELS = { all: 'Loop All', one: 'Loop One', off: 'No Loop' };
+  var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
   var THEME_LABELS = { dark: 'Dark', light: 'Light', system: 'System default', auto: 'Auto' };
@@ -100,7 +100,7 @@
 
   function applyGridColumns() {
     var n = Number(State.settings.columnCount) || 4;
-    if (n < 2 || n > 5) n = 4;
+    if (n < 1 || n > 10) n = 4;
     document.documentElement.style.setProperty('--grid-cols', n);
   }
 
@@ -256,6 +256,9 @@
       var list = liveItems().filter(function (i) { return i.album === route.album && matchesSearch(i, q); });
       return sortItems(list, State.settings.defaultSort);
     }
+    if (route.name === 'favorites') {
+      return sortItems(liveItems().filter(function (i) { return i.favorite && matchesSearch(i, q); }), State.settings.defaultSort);
+    }
     if (route.name === 'trash') {
       return trashedItems().filter(function (i) { return matchesSearch(i, q); }).sort(function (a, b) { return (b.trashedAt || 0) - (a.trashedAt || 0); });
     }
@@ -291,6 +294,7 @@
     return '<button class="tile' + (selected ? ' is-selected' : '') + (broken ? ' is-broken' : '') + '" type="button" data-action="tile" data-id="' + esc(item.id) + '" data-media-id="' + esc(item.id) + '" data-longpress="1" aria-label="' + esc(item.name) + '">' +
       '<span class="tile-fallback mi">' + (isVideo ? 'movie' : 'image') + '</span>' +
       (isVideo && !broken ? videoBadge(item) : '') +
+      (State.settings.showFilename && !State.selection ? '<span class="tile-name">' + escHtml(item.name) + '</span>' : '') +
       (State.selection && !broken ? selectDot(selected) : '') +
       '</button>';
   }
@@ -505,12 +509,12 @@
       return;
     }
 
-    if (route.name === 'album') {
+    if (route.name === 'album' || route.name === 'favorites') {
       var inGrid = State.albumLayout === 'grid';
       header.classList.add('sub');
       header.innerHTML =
         '<button class="icon-btn back-btn" type="button" data-action="go-back" aria-label="Back">' + mi('arrow_back') + '</button>' +
-        '<h1 class="brand">' + escHtml(route.album || '') + '</h1>' +
+        '<h1 class="brand">' + escHtml(route.name === 'favorites' ? 'Favorites' : (route.album || '')) + '</h1>' +
         '<div class="header-actions">' +
           '<button class="icon-btn" type="button" data-action="open-search" aria-label="Search">' + mi('search') + '</button>' +
           '<button class="icon-btn" type="button" data-action="toggle-layout" aria-label="' + (inGrid ? 'List view' : 'Grid view') + '">' + mi(inGrid ? 'format_list_bulleted' : 'grid_view') + '</button>' +
@@ -641,7 +645,18 @@
 
   function albumCardsView(albums, videoOnly) {
     var pins = State.settings.pinnedAlbums || [];
-    var cards = albums.map(function (album) {
+    var favs = videoOnly ? [] : liveItems().filter(function (i) { return i.favorite; });
+    var favCard = '';
+    if (favs.length) {
+      var fc = sortItems(favs, 'newest')[0];
+      favCard = '<button class="album-card fav-card" type="button" data-action="open-favorites" aria-label="Favorites (' + favs.length + ')">' +
+        '<span class="album-cover" data-media-id="' + (fc ? esc(fc.id) : '') + '">' +
+          '<span class="tile-fallback mi">favorite</span>' +
+        '</span>' +
+        '<span class="album-name">Favorites <span class="album-count">(' + favs.length + ')</span></span>' +
+        '</button>';
+    }
+    var cards = favCard + albums.map(function (album) {
       var pinned = !videoOnly && pins.indexOf(album.name) !== -1;
       var cover = album.cover;
       return '<button class="album-card" type="button" data-action="open-album" data-album="' + esc(album.name) + '" data-longpress="1" aria-label="' + esc(album.name + ' (' + album.count + ')') + '">' +
@@ -670,6 +685,25 @@
         '<div class="empty-art"><span class="mi">photo_album</span></div>' +
         '<h2 class="empty-title">This album is empty</h2>' +
         '<p class="empty-desc">Its photos and videos may have been deleted or moved to Trash.</p>' +
+        '<div class="empty-actions"><button class="btn btn-ghost" type="button" data-action="go-back"><span class="mi">arrow_back</span>Back to Albums</button></div>' +
+        '</div>';
+    }
+    var q = searchQuery();
+    var items = sortItems(all.filter(function (i) { return matchesSearch(i, q); }), State.settings.defaultSort);
+    if (!items.length) return noResultsHtml();
+    if (State.albumLayout === 'list') {
+      return '<div class="album-content"><div class="media-list">' + items.map(listRow).join('') + '</div></div>';
+    }
+    return '<div class="album-content"><div class="media-grid dense">' + items.map(mediaTile).join('') + '</div></div>';
+  }
+
+  function renderFavoritesView() {
+    var all = liveItems().filter(function (i) { return i.favorite; });
+    if (!all.length) {
+      return '<div class="empty-state">' +
+        '<div class="empty-art"><span class="mi">favorite_border</span></div>' +
+        '<h2 class="empty-title">No favorites yet</h2>' +
+        '<p class="empty-desc">Tap the heart on a photo or video to keep it here.</p>' +
         '<div class="empty-actions"><button class="btn btn-ghost" type="button" data-action="go-back"><span class="mi">arrow_back</span>Back to Albums</button></div>' +
         '</div>';
     }
@@ -750,12 +784,14 @@
       sRowToggle('playVideoMode', 'Play Video Mode', "Use the app's built-in video player to open the video and play it", s.playVideoMode) +
       sRowToggle('rememberProgress', 'Remember the last playback progress', '', s.rememberProgress) +
       sRowValue('videoLoop', 'Video Loop', '<span class="s-value">' + (LOOP_LABELS[s.videoLoop] || 'Loop All') + '</span>') +
+      sRowValue('fastForwardSeconds', 'Change Fast Forward Time', '<span class="s-value">' + (s.fastForwardSeconds || 10) + ' sec</span>') +
 
       '<h2 class="section-head">Display</h2>' +
       sRowSub('defaultSort', 'Default Sort Mode', '') +
       sRowSub('initialScreen', 'Initial Screen', SCREEN_LABELS[s.initialScreen] || 'Albums') +
       sRowToggle('maxBrightness', 'Maximum brightness when view', '', s.maxBrightness) +
       sRowToggle('highestQuality', 'Show images at the highest quality', '', s.highestQuality) +
+      sRowToggle('showFilename', 'Show filename', 'Display item names on thumbnails', s.showFilename) +
 
       '<h2 class="section-head">Slideshow</h2>' +
       sRowSub('slideshowInterval', 'Slideshow Interval', s.slideshowInterval + ' sec') +
@@ -769,7 +805,7 @@
       '<h2 class="section-head">About</h2>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="privacyPolicy"><span class="s-text"><span class="s-title">Privacy Policy</span></span></button>' +
       '<button class="s-row" type="button" data-action="setting-open" data-key="rateUs"><span class="s-text"><span class="s-title">Rate Us</span></span></button>' +
-      sRowSub('appVersion', 'App Version', 'v1.1.0') +
+      sRowSub('appVersion', 'App Version', 'v1.2.0') +
       '<button class="s-row" type="button" data-action="setting-open" data-key="feedback"><span class="s-text"><span class="s-title">Feedback</span></span></button>' +
       '</div>';
   }
@@ -809,6 +845,7 @@
 
   function viewKeyFor(route) {
     if (route.name === 'album') return 'album:' + route.album + ':' + State.albumLayout;
+    if (route.name === 'favorites') return 'favorites:' + State.albumLayout;
     if (route.name === 'trash') return 'trash';
     return 'tabs:' + route.tab;
   }
@@ -818,6 +855,7 @@
     var route = State.route;
     var html;
     if (route.name === 'album') html = renderAlbumView(route.album);
+    else if (route.name === 'favorites') html = renderFavoritesView();
     else if (route.name === 'trash') html = renderTrashView();
     else if (route.tab === 'settings') html = renderSettings();
     else if (route.tab === 'albums') html = renderAlbumsView();
@@ -1392,7 +1430,9 @@
 
   function closeSheet() {
     if (!State.sheet) return;
+    var closing = State.sheet;
     State.sheet = null;
+    if (closing.onClose) { try { closing.onClose(); } catch (e) {} }
     sheetRoot.classList.remove('open');
     if (sheetCloseTimer) clearTimeout(sheetCloseTimer);
     sheetCloseTimer = setTimeout(function () {
@@ -1473,7 +1513,7 @@
     openDialog({ title: title, body: body });
     State.sheet.onPick = async function (val) {
       if (key === 'columnCount') State.settings[key] = Number(val) || 3;
-      else if (key === 'trashRetentionDays' || key === 'slideshowInterval') State.settings[key] = Number(val) || State.settings[key];
+      else if (key === 'trashRetentionDays' || key === 'slideshowInterval' || key === 'fastForwardSeconds') State.settings[key] = Number(val) || State.settings[key];
       else State.settings[key] = val;
       await commitSettings();
       if (key === 'themeMode') applyTheme();
@@ -1507,6 +1547,8 @@
     var body = '';
     if (tab === 'photos' || tab === 'videos') body += menuBtn('select', mi('check_box_outline_blank'), 'Select', 'Choose multiple items');
     body += menuBtn('sort', mi('sort'), tab === 'albums' ? 'Sort albums' : 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort));
+    var favCount = liveItems().filter(function (i) { return i.favorite; }).length;
+    if (favCount) body += menuBtn('favorites', mi('favorite'), 'Favorites', favCount + ' favorite item' + (favCount === 1 ? '' : 's'));
     body += menuBtn('choose-folder', mi('folder_open'), 'Choose folder', 'Scan a folder and its subfolders');
     body += menuBtn('pick-files', mi('add_photo_alternate'), 'Select files', 'Add photos and videos from this device');
     if (State.roots.length) body += menuBtn('rescan', mi('refresh'), 'Rescan saved folders', State.roots.length + ' saved folder' + (State.roots.length === 1 ? '' : 's'));
@@ -1515,6 +1557,7 @@
     State.sheet.onMenuPick = async function (val) {
       if (val === 'select') enterSelection([], 'media');
       else if (val === 'sort') openSortSheet();
+      else if (val === 'favorites') openFavorites();
       else if (val === 'choose-folder') chooseFolder();
       else if (val === 'pick-files') pickFiles();
       else if (val === 'rescan') rescanRoots();
@@ -1523,18 +1566,19 @@
   }
 
   function openAlbumMenu() {
-    var name = State.route.album;
-    var pinned = (State.settings.pinnedAlbums || []).indexOf(name) !== -1;
-    var count = liveItems().filter(function (i) { return i.album === name; }).length;
+    var isFav = State.route.name === 'favorites';
+    var name = isFav ? 'Favorites' : State.route.album;
+    var pinned = !isFav && (State.settings.pinnedAlbums || []).indexOf(name) !== -1;
+    var count = liveItems().filter(function (i) { return isFav ? i.favorite : i.album === name; }).length;
     var body = menuBtn('select', mi('check_box_outline_blank'), 'Select items', 'Choose multiple items to share or delete') +
-      menuBtn('sort', mi('sort'), 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort)) +
-      menuBtn('pin', mi('keep'), pinned ? 'Unpin from top' : 'Pin to top', pinned ? 'Show with recent albums' : 'Keep this album at the top of Albums') +
+      menuBtn('sort', mi('sort'), 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort));
+    if (!isFav) body += menuBtn('pin', mi('keep'), pinned ? 'Unpin from top' : 'Pin to top', pinned ? 'Show with recent albums' : 'Keep this album at the top of Albums') +
       menuBtn('delete', mi('delete_outline'), 'Delete album', 'Move all ' + count + ' item' + (count === 1 ? '' : 's') + ' to Trash', 'danger');
     openSheet({ title: name, body: body });
     State.sheet.onMenuPick = async function (val) {
       if (val === 'select') enterSelection([], 'media');
       else if (val === 'sort') openSortSheet();
-      else if (val === 'pin') {
+      else if (val === 'pin' && !isFav) {
         var pins = State.settings.pinnedAlbums || [];
         if (pinned) pins = pins.filter(function (p) { return p !== name; });
         else pins = [name].concat(pins);
@@ -1542,7 +1586,7 @@
         await commitSettings();
         renderAll();
         toast(pinned ? 'Album unpinned' : 'Album pinned to top');
-      } else if (val === 'delete') {
+      } else if (val === 'delete' && !isFav) {
         var ids = liveItems().filter(function (i) { return i.album === name; }).map(function (i) { return i.id; });
         if (!ids.length) return;
         confirmSheet({
@@ -1679,7 +1723,7 @@
     ];
     openSheet({
       title: 'Privacy Policy',
-      subtitle: 'Effective December 2026 · Gallery v1.1.0',
+      subtitle: 'Effective December 2026 · Gallery v1.2.0',
       body: '<div class="help-list">' + sections.map(function (s) {
         return '<div class="help-item"><p class="help-q">' + escHtml(s[0]) + '</p><p class="help-a">' + escHtml(s[1]) + '</p></div>';
       }).join('') + '</div>',
@@ -1690,9 +1734,9 @@
   function openAbout() {
     openSheet({
       title: 'App Version',
-      subtitle: 'Gallery v1.1.0',
+      subtitle: 'Gallery v1.2.0',
       body: '<div class="info-list">' +
-        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v1.1.0</span></div>' +
+        '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v1.2.0</span></div>' +
         '<div class="info-row"><span class="info-label">Build</span><span class="info-value">Offline web edition</span></div>' +
         '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
         '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
@@ -1749,7 +1793,9 @@
       ['How does Trash work?', 'Deleted items are kept in Trash for the retention period set in Settings, then removed automatically. Open Trash from Settings to restore items or delete them forever.'],
       ['How do I pin an album?', 'Press and hold an album in Albums, then choose Pin to top. Pinned albums stay ahead of the rest.'],
       ['How do I start a slideshow?', 'Open any photo and tap Slideshow. Change the interval, transition, and random play in Settings. Tap the screen to stop a slideshow.'],
-      ['How do I use the viewer?', 'Swipe left or right to move between items, pinch or double-tap to zoom, and swipe down to close. Videos keep their last playback position when Remember the last playback progress is on.'],
+      ['How do I use the viewer?', 'Swipe left or right to move between items, pinch or double-tap to zoom, and swipe down to close. Videos keep their last playback position when Remember the last playback progress is on. While watching a video, double-tap the left or right side of the screen to rewind or fast-forward.'],
+      ['How do I find my favorites?', 'Tap the heart on any photo or video in the viewer or selection bar. Favorites appear as a dedicated card at the start of Albums and in the Photos menu.'],
+      ['How do I change the grid size?', 'In selection mode open the menu and choose Column count, or set it from Settings. You can pick between 1 and 10 columns.'],
       ['Where is my data stored?', 'Everything — media, previews, and settings — is stored locally in your browser on this device. Gallery has no servers, no accounts, and no ads.']
     ];
     openSheet({
@@ -1803,8 +1849,11 @@
     if (item.kind === 'video' && item.duration) rows.push(['Duration', Media.formatDuration(item.duration)]);
     rows.push(['Last Modified', formatInfoStamp(item.date)]);
     rows.push(['Date taken', formatInfoStamp(item.date)]);
+    var rot = v.rotations && v.rotations[item.id];
+    if (rot) rows.push(['Rotation', rot + '°']);
     if (item.camera) rows.push(['Camera', item.camera]);
     if (item.exif) rows.push(['EXIF', item.exif]);
+    if (item.latitude != null && item.longitude != null) rows.push(['GPS', item.latitude + ', ' + item.longitude]);
     el.innerHTML = rows.map(function (r) {
       return '<div class="vi-row"><span class="vi-label">' + escHtml(r[0]) + ':</span> <span class="vi-value">' + escHtml(r[1]) + '</span></div>';
     }).join('');
@@ -1826,8 +1875,8 @@
   }
 
   function openColumnCountSheet() {
-    openOptionSheet('columnCount', 'Column count', [2, 3, 4, 5].map(function (n) {
-      return { value: String(n), label: n + ' columns' };
+    openOptionSheet('columnCount', 'Column count', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (n) {
+      return { value: String(n), label: n + (n === 1 ? ' column' : ' columns') };
     }));
   }
 
@@ -1906,8 +1955,8 @@
       case 'themeColor':
         return openColorSheet();
       case 'trashRetentionDays':
-        return openOptionSheet('trashRetentionDays', 'Trash File Retention Period', [1, 3, 7, 10, 30, 60].map(function (n) {
-          return { value: String(n), label: n === 1 ? '1 day' : n + ' days', desc: n === 10 ? 'Default' : '' };
+        return openOptionSheet('trashRetentionDays', 'Trash File Retention Period', [10, 30, 60].map(function (n) {
+          return { value: String(n), label: n + ' days', desc: n === 60 ? 'Default' : '' };
         }));
       case 'fileConflict':
         return openOptionSheet('fileConflict', 'File already exists when copying/moving', [
@@ -1920,9 +1969,13 @@
       case 'videoLoop':
         return openOptionSheet('videoLoop', 'Video Loop', [
           { value: 'all', label: 'Loop All', desc: 'Play the next video when one finishes' },
-          { value: 'one', label: 'Loop One', desc: 'Repeat the current video' },
+          { value: 'one', label: 'Single Loop', desc: 'Repeat the current video' },
           { value: 'off', label: 'No Loop', desc: 'Stop at the end of the video' }
         ]);
+      case 'fastForwardSeconds':
+        return openOptionSheet('fastForwardSeconds', 'Change Fast Forward Time', [5, 10, 15, 30, 60].map(function (n) {
+          return { value: String(n), label: n + ' seconds', desc: n === 10 ? 'Default' : '' };
+        }));
       case 'defaultSort':
         return openSortSheet();
       case 'initialScreen':
@@ -1985,6 +2038,13 @@
 
   function openAlbum(name) {
     var route = { name: 'album', album: name };
+    State.route = route;
+    history.pushState({ route: route }, '');
+    applyRouteChange();
+  }
+
+  function openFavorites() {
+    var route = { name: 'favorites' };
     State.route = route;
     history.pushState({ route: route }, '');
     applyRouteChange();
@@ -2651,10 +2711,11 @@
       ],
       onPick: async function (val) {
         if (val === 'copy-to' || val === 'move-to') return openAlbumTargetSheet(val === 'copy-to');
-        else if (val === 'edit' || val === 'rename') return openRenameSheet(item);
+        else if (val === 'edit' || val === 'crop-rotate') return openQuickEditor(item);
+        else if (val === 'rename') return openRenameSheet(item);
         else if (val === 'set-as') return setAsCover(item);
         else if (val === 'show-filename') return openFilenameSheet(item);
-        else if (val === 'open-with' || val === 'crop-rotate' || val === 'print' || val === 'show-on-map') toast('Not available in this edition');
+        else if (val === 'open-with' || val === 'print' || val === 'show-on-map') toast('Not available in this edition');
       }
     });
   }
@@ -2675,6 +2736,99 @@
       closeSheet();
       toast((isCopy ? 'Copied to' : 'Moved to') + ' “' + val + '”');
     };
+  }
+
+  var EDITOR_FILTERS = [
+    { id: 'original', label: 'Original', css: 'none' },
+    { id: 'auto_fix', label: 'Auto Fix', css: 'contrast(1.1) brightness(1.06) saturate(1.15)' },
+    { id: 'brightness', label: 'Brightness', css: 'brightness(1.25)' },
+    { id: 'contrast', label: 'Contrast', css: 'contrast(1.3)' },
+    { id: 'saturate', label: 'Saturate', css: 'saturate(1.6)' },
+    { id: 'sepia', label: 'Sepia', css: 'sepia(0.8)' },
+    { id: 'gray_scale', label: 'Gray Scale', css: 'grayscale(1)' },
+    { id: 'negative', label: 'Negative', css: 'invert(1)' },
+    { id: 'warm', label: 'Warm', css: 'sepia(0.25) saturate(1.3)' },
+    { id: 'cool', label: 'Cool', css: 'hue-rotate(180deg) saturate(1.1)' },
+    { id: 'documentary', label: 'Documentary', css: 'contrast(1.15) saturate(0.75)' },
+    { id: 'lomish', label: 'Lomish', css: 'contrast(1.2) saturate(1.35) sepia(0.15)' },
+    { id: 'posterize', label: 'Posterize', css: 'contrast(1.6) saturate(1.4)' },
+    { id: 'vignette', label: 'Vignette', css: 'contrast(1.08) brightness(0.95)' }
+  ];
+
+  function openQuickEditor(item) {
+    if (!item || item.kind !== 'image' || !item.blob) { toast('Editing is only available for photos'); return; }
+    State.editor = { item: item, rot: 0, flipH: false, flipV: false, filter: 'original' };
+    var src = urlFor('f:' + item.id, item.blob);
+    var chips = EDITOR_FILTERS.map(function (f) {
+      return '<button class="ed-chip' + (f.id === 'original' ? ' selected' : '') + '" type="button" data-action="ed-filter" data-filter="' + f.id + '">' + escHtml(f.label) + '</button>';
+    }).join('');
+    openSheet({
+      title: 'Edit',
+      body: '<div class="ed-wrap"><img id="ed-preview" class="ed-preview" src="' + esc(src) + '" alt=""></div>' +
+        '<div class="ed-row">' +
+          '<button class="ed-btn" type="button" data-action="ed-rotate-left">' + mi('rotate_left') + 'Rotate left</button>' +
+          '<button class="ed-btn" type="button" data-action="ed-rotate-right">' + mi('rotate_right') + 'Rotate right</button>' +
+          '<button class="ed-btn" type="button" data-action="ed-flip-h">' + mi('flip') + 'Flip H</button>' +
+          '<button class="ed-btn" type="button" data-action="ed-flip-v">' + mi('flip') + 'Flip V</button>' +
+        '</div><div class="ed-filters">' + chips + '</div>',
+      actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button>' +
+        '<button class="sheet-btn filled" type="button" data-action="ed-save">Save copy</button>'
+    });
+    State.sheet.onClose = function () { State.editor = null; };
+  }
+
+  function updateEditorPreview() {
+    var ed = State.editor;
+    if (!ed) return;
+    var img = $('#ed-preview');
+    if (!img) return;
+    var f = EDITOR_FILTERS.filter(function (x) { return x.id === ed.filter; })[0] || EDITOR_FILTERS[0];
+    img.style.transform = 'rotate(' + ed.rot + 'deg) scale(' + (ed.flipH ? -1 : 1) + ',' + (ed.flipV ? -1 : 1) + ')';
+    img.style.filter = f.css === 'none' ? '' : f.css;
+  }
+
+  async function saveEditorCopy() {
+    var ed = State.editor;
+    if (!ed) return;
+    var item = ed.item;
+    var img = $('#ed-preview');
+    if (!img || !img.naturalWidth) { toast('Image is still loading'); return; }
+    var iw = img.naturalWidth, ih = img.naturalHeight;
+    var swap = ed.rot % 180 !== 0;
+    var cw = swap ? ih : iw, ch = swap ? iw : ih;
+    var canvas = document.createElement('canvas');
+    canvas.width = cw; canvas.height = ch;
+    var ctx = canvas.getContext('2d');
+    var f = EDITOR_FILTERS.filter(function (x) { return x.id === ed.filter; })[0] || EDITOR_FILTERS[0];
+    ctx.translate(cw / 2, ch / 2);
+    ctx.rotate(ed.rot * Math.PI / 180);
+    ctx.scale(ed.flipH ? -1 : 1, ed.flipV ? -1 : 1);
+    if (f.css !== 'none' && 'filter' in ctx) ctx.filter = f.css;
+    try { ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih); } catch (e) { toast('Could not edit this image'); return; }
+    if (ed.filter === 'vignette') {
+      ctx.filter = 'none';
+      var g = ctx.createRadialGradient(0, 0, Math.min(cw, ch) * 0.25, 0, 0, Math.max(cw, ch) * 0.72);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      ctx.fillStyle = g;
+      ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
+    }
+    var blob = await new Promise(function (resolve) { canvas.toBlob(function (b) { resolve(b); }, 'image/jpeg', 0.92); });
+    if (!blob) { toast('Failed to save image'); return; }
+    var base = String(item.name || 'photo').replace(/\.[^.]+$/, '');
+    var newId = Media.hash([item.id, Date.now(), 'edited'].join('|'));
+    var newItem = {
+      id: newId, name: base + '_edited.jpg', kind: 'image', mime: 'image/jpeg', size: blob.size,
+      date: Date.now(), addedAt: Date.now(), album: item.album || 'Imports', width: cw, height: ch,
+      favorite: false, source: 'edit', blob: blob
+    };
+    await Store.putItem(newItem);
+    State.items.push(newItem);
+    rebuildIndex();
+    State.editor = null;
+    closeSheet();
+    renderAll(true);
+    toast('Image saved to ' + newItem.album);
   }
 
   function openRenameSheet(item) {
@@ -2872,6 +3026,26 @@
     }
   }
 
+  function onVideoDoubleTap(e) {
+    if (!State.viewer) return;
+    var item = currentViewerItem();
+    if (!item || item.kind !== 'video') return;
+    var vid = wrapEl.querySelector('video');
+    if (!vid) return;
+    var rect = stageEl.getBoundingClientRect();
+    if (!rect.width) return;
+    var ratio = (e.clientX - rect.left) / rect.width;
+    var skip = Number(State.settings.fastForwardSeconds) || 10;
+    if (ratio < 0.4) {
+      vid.currentTime = Math.max(0, (vid.currentTime || 0) - skip);
+      toast('Rewind ' + skip + 's', null, null, 900);
+    } else if (ratio > 0.6) {
+      var end = isFinite(vid.duration) ? vid.duration : (vid.currentTime || 0) + skip;
+      vid.currentTime = Math.min(end, (vid.currentTime || 0) + skip);
+      toast('Fast forward ' + skip + 's', null, null, 900);
+    }
+  }
+
   function onStageWheel(e) {
     if (!State.viewer) return;
     if (e.target.closest('video, button')) return;
@@ -2967,6 +3141,10 @@
       case 'open-album':
         if (Date.now() < suppressClickUntil) return;
         openAlbum(el.dataset.album);
+        return;
+      case 'open-favorites':
+        if (Date.now() < suppressClickUntil) return;
+        openFavorites();
         return;
       case 'tile': handleTileClick(el); return;
       case 'go-back': goBackRoute(); return;
@@ -3170,6 +3348,28 @@
       case 'viewer-delete-forever': viewerDeleteForever(); return;
       case 'viewer-restore': await viewerRestore(); return;
       case 'viewer-info': openDetails(currentViewerItem()); return;
+
+      /* Quick editor */
+      case 'ed-rotate-left':
+        if (State.editor) { State.editor.rot = (State.editor.rot + 270) % 360; updateEditorPreview(); }
+        return;
+      case 'ed-rotate-right':
+        if (State.editor) { State.editor.rot = (State.editor.rot + 90) % 360; updateEditorPreview(); }
+        return;
+      case 'ed-flip-h':
+        if (State.editor) { State.editor.flipH = !State.editor.flipH; updateEditorPreview(); }
+        return;
+      case 'ed-flip-v':
+        if (State.editor) { State.editor.flipV = !State.editor.flipV; updateEditorPreview(); }
+        return;
+      case 'ed-filter':
+        if (State.editor) {
+          State.editor.filter = el.dataset.filter || 'original';
+          $$('.ed-chip', sheetRoot).forEach(function (c) { c.classList.toggle('selected', c.dataset.filter === State.editor.filter); });
+          updateEditorPreview();
+        }
+        return;
+      case 'ed-save': saveEditorCopy(); return;
     }
   }
 
@@ -3186,7 +3386,7 @@
 
   function beginLongPress(target) {
     var card = target.closest('.album-card');
-    if (card) {
+    if (card && card.dataset.album) {
       var name = card.dataset.album;
       suppressClickUntil = Date.now() + 700;
       if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
@@ -3358,6 +3558,7 @@
     stageEl.addEventListener('pointerup', onStagePointerEnd);
     stageEl.addEventListener('pointercancel', onStagePointerEnd);
     stageEl.addEventListener('wheel', onStageWheel, { passive: false });
+    stageEl.addEventListener('dblclick', onVideoDoubleTap);
     var showNote = $('#viewer-slideshow-note');
     if (showNote) {
       showNote.addEventListener('click', function (e) {

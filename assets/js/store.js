@@ -38,6 +38,8 @@
     slideshowTransition: 'natural', // natural | fade | slide | zoom | none
     slideshowRandom: false,
     cachePreviews: true,
+    showFilename: false,
+    fastForwardSeconds: 10,
     pinnedAlbums: [],
     videoProgress: {},
     adFree: false
@@ -138,11 +140,16 @@
     if (!out.videoProgress || typeof out.videoProgress !== 'object') out.videoProgress = {};
     // Guard against old or invalid values
     if (['dark', 'light', 'system', 'auto'].indexOf(out.themeMode) === -1) out.themeMode = 'auto';
-    if (['2', '3', '4', '5'].indexOf(String(out.columnCount)) === -1) out.columnCount = 4;
+    if (['1','2','3','4','5','6','7','8','9','10'].indexOf(String(out.columnCount)) === -1) out.columnCount = 4;
+    else out.columnCount = Number(out.columnCount);
     if (['natural', 'fade', 'slide', 'zoom', 'none'].indexOf(out.slideshowTransition) === -1) out.slideshowTransition = 'natural';
     if (['albums', 'photos', 'videos', 'settings'].indexOf(out.initialScreen) === -1) out.initialScreen = 'albums';
     if (['all', 'one', 'off'].indexOf(out.videoLoop) === -1) out.videoLoop = 'all';
     if (typeof out.themeColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(out.themeColor)) out.themeColor = DEFAULT_SETTINGS.themeColor;
+    out.showFilename = !!out.showFilename;
+    if ([5, 10, 15, 30, 60].indexOf(Number(out.fastForwardSeconds)) === -1) out.fastForwardSeconds = 10;
+    else out.fastForwardSeconds = Number(out.fastForwardSeconds);
+    if ([10, 30, 60].indexOf(Number(out.trashRetentionDays)) === -1) out.trashRetentionDays = Number(out.trashRetentionDays) === 1 || Number(out.trashRetentionDays) === 3 || Number(out.trashRetentionDays) === 7 ? Number(out.trashRetentionDays) : 60;
     return out;
   }
 
