@@ -11,3 +11,5 @@ android/app/src/main/assets/www/
 node_modules/
 .DS_Store
 android/app/src/main/assets/www/
+
+.antigem/
