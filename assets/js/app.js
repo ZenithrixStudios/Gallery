@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var APP_VERSION = '1.2.2';
+  var APP_VERSION = '1.2.3';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -1384,6 +1384,16 @@
   /* Sheets & dialogs                                                    */
   /* ------------------------------------------------------------------ */
   var sheetCloseTimer = null;
+
+  function revealSheet(root) {
+    var token = State.sheet;
+    if (!token) return;
+    requestAnimationFrame(function () { if (State.sheet === token) root.classList.add('open'); });
+    setTimeout(function () {
+      if (State.sheet === token && !root.hidden) root.classList.add('open');
+    }, 70);
+  }
+
   function openSheet(opts) {
     var root = sheetRoot;
     if (sheetCloseTimer) { clearTimeout(sheetCloseTimer); sheetCloseTimer = null; }
@@ -1402,7 +1412,7 @@
     root.classList.remove('open');
     void root.offsetWidth;
     if (wasOpen) root.classList.add('open');
-    else requestAnimationFrame(function () { if (State.sheet) root.classList.add('open'); });
+    else revealSheet(root);
   }
 
   function closeSheet() {
@@ -1435,7 +1445,7 @@
       '</div>';
     State.sheet = {};
     root.classList.remove('open');
-    requestAnimationFrame(function () { if (State.sheet) root.classList.add('open'); });
+    revealSheet(root);
   }
 
   function openPopup(opts) {
@@ -1453,7 +1463,7 @@
       '</div>';
     State.sheet = { popup: true, onPopupPick: opts.onPick };
     root.classList.remove('open');
-    requestAnimationFrame(function () { if (State.sheet) root.classList.add('open'); });
+    revealSheet(root);
   }
 
   function confirmSheet(opts) {
@@ -2715,23 +2725,65 @@
   var EDITOR_FILTERS = [
     { id: 'original', label: 'Original', css: 'none' },
     { id: 'auto_fix', label: 'Auto Fix', css: 'contrast(1.1) brightness(1.06) saturate(1.15)' },
-    { id: 'brightness', label: 'Brightness', css: 'brightness(1.25)' },
-    { id: 'contrast', label: 'Contrast', css: 'contrast(1.3)' },
-    { id: 'saturate', label: 'Saturate', css: 'saturate(1.6)' },
     { id: 'sepia', label: 'Sepia', css: 'sepia(0.8)' },
     { id: 'gray_scale', label: 'Gray Scale', css: 'grayscale(1)' },
     { id: 'negative', label: 'Negative', css: 'invert(1)' },
-    { id: 'warm', label: 'Warm', css: 'sepia(0.25) saturate(1.3)' },
-    { id: 'cool', label: 'Cool', css: 'hue-rotate(180deg) saturate(1.1)' },
     { id: 'documentary', label: 'Documentary', css: 'contrast(1.15) saturate(0.75)' },
     { id: 'lomish', label: 'Lomish', css: 'contrast(1.2) saturate(1.35) sepia(0.15)' },
-    { id: 'posterize', label: 'Posterize', css: 'contrast(1.6) saturate(1.4)' },
-    { id: 'vignette', label: 'Vignette', css: 'contrast(1.08) brightness(0.95)' }
+    { id: 'vignette', label: 'Vignette', css: 'contrast(1.08) brightness(0.95)', vignette: true }
   ];
+  var EDITOR_ADJUST = [
+    { key: 'brightness', label: 'Brightness', min: 50, max: 150, step: 1, def: 100, unit: '%' },
+    { key: 'contrast', label: 'Contrast', min: 50, max: 150, step: 1, def: 100, unit: '%' },
+    { key: 'saturation', label: 'Saturation', min: 0, max: 200, step: 1, def: 100, unit: '%' },
+    { key: 'warmth', label: 'Warmth', min: -50, max: 50, step: 1, def: 0, unit: '' }
+  ];
+
+  function editorDefaultAdjust() {
+    var out = {};
+    EDITOR_ADJUST.forEach(function (a) { out[a.key] = a.def; });
+    return out;
+  }
+
+  function editorAdjustText(a, v) {
+    if (a.unit === '%') return v + '%';
+    return v > 0 ? '+' + v : String(v);
+  }
+
+  function editorPreset(ed) {
+    return EDITOR_FILTERS.filter(function (x) { return x.id === ed.preset; })[0] || EDITOR_FILTERS[0];
+  }
+
+  function editorFilterCss(ed) {
+    var parts = [];
+    var preset = editorPreset(ed);
+    if (preset.css && preset.css !== 'none') parts.push(preset.css);
+    var a = ed.adjust || editorDefaultAdjust();
+    if (Number(a.brightness) !== 100) parts.push('brightness(' + (Number(a.brightness) / 100).toFixed(3) + ')');
+    if (Number(a.contrast) !== 100) parts.push('contrast(' + (Number(a.contrast) / 100).toFixed(3) + ')');
+    if (Number(a.saturation) !== 100) parts.push('saturate(' + (Number(a.saturation) / 100).toFixed(3) + ')');
+    return parts.length ? parts.join(' ') : 'none';
+  }
+
+  function editorTint(ed) {
+    var w = Number(ed.adjust && ed.adjust.warmth) || 0;
+    if (!w) return null;
+    if (w > 0) return { color: 'rgb(255, 146, 56)', opacity: Math.min(0.85, (w / 50) * 0.8) };
+    return { color: 'rgb(64, 140, 255)', opacity: Math.min(0.85, (Math.abs(w) / 50) * 0.8) };
+  }
+
+  function editorSliderRow(a) {
+    var pct = ((a.def - a.min) / (a.max - a.min)) * 100;
+    return '<label class="ed-slider-row">' +
+      '<span class="ed-slider-label">' + escHtml(a.label) + '</span>' +
+      '<input class="ed-slider" type="range" min="' + a.min + '" max="' + a.max + '" step="' + a.step + '" value="' + a.def + '" data-adjust="' + a.key + '" style="--p:' + pct + '%" aria-label="' + escHtml(a.label) + '">' +
+      '<span class="ed-slider-val" data-val="' + a.key + '">' + escHtml(editorAdjustText(a, a.def)) + '</span>' +
+    '</label>';
+  }
 
   async function openQuickEditor(item) {
     if (!item || item.kind !== 'image' || !item.blob) { toast('Editing is only available for photos'); return; }
-    var ed = { item: item, rot: 0, flipH: false, flipV: false, filter: 'original', saving: false };
+    var ed = { item: item, rot: 0, flipH: false, flipV: false, preset: 'original', adjust: editorDefaultAdjust(), saving: false };
     State.editor = ed;
     var thumb = await Store.getThumb(item.id).catch(function () { return null; });
     var fullSrc = urlFor('f:' + item.id, item.blob);
@@ -2739,21 +2791,31 @@
     var chips = EDITOR_FILTERS.map(function (f) {
       return '<button class="ed-chip' + (f.id === 'original' ? ' selected' : '') + '" type="button" data-action="ed-filter" data-filter="' + f.id + '">' + escHtml(f.label) + '</button>';
     }).join('');
+    var sliders = EDITOR_ADJUST.map(editorSliderRow).join('');
     openSheet({
       title: 'Edit',
       body: '<div class="ed-body">' +
-          '<div class="ed-wrap"><img id="ed-preview" class="ed-preview" src="' + esc(src) + '" alt=""></div>' +
+          '<div class="ed-wrap"><div class="ed-canvas-wrap" id="ed-canvas-wrap">' +
+            '<img id="ed-preview" class="ed-preview" src="' + esc(src) + '" alt="">' +
+            '<div id="ed-tint" class="ed-tint"></div>' +
+            '<div id="ed-vignette" class="ed-vignette"></div>' +
+          '</div></div>' +
           '<div class="ed-row">' +
             '<button class="ed-btn" type="button" data-action="ed-rotate-left"><span class="mi flip-x">rotate_right</span><span>Rotate left</span></button>' +
             '<button class="ed-btn" type="button" data-action="ed-rotate-right">' + mi('rotate_right') + '<span>Rotate right</span></button>' +
             '<button class="ed-btn" type="button" data-action="ed-flip-h">' + Icons.flipGlyph(false) + '<span>Flip H</span></button>' +
             '<button class="ed-btn" type="button" data-action="ed-flip-v">' + Icons.flipGlyph(true) + '<span>Flip V</span></button>' +
           '</div>' +
+          '<div class="ed-section-head"><span>Adjust</span><button class="ed-reset" type="button" data-action="ed-reset">Reset</button></div>' +
+          '<div class="ed-adjust">' + sliders + '</div>' +
+          '<div class="ed-section-head"><span>Filters</span></div>' +
           '<div class="ed-filters">' + chips + '</div>' +
         '</div>',
       actions: '<button class="sheet-btn ghost" type="button" data-action="close-sheet">Cancel</button>' +
         '<button class="sheet-btn filled" type="button" data-action="ed-save">Save copy</button>'
     });
+    var panel = $('.sheet-panel', sheetRoot);
+    if (panel) panel.classList.add('editor-sheet');
     State.sheet.onClose = function () { State.editor = null; };
     var preview = $('#ed-preview');
     if (preview) {
@@ -2762,8 +2824,8 @@
       });
       preview.addEventListener('error', function () {
         if (preview.dataset.fallback === '1' || preview.src === fullSrc) {
-          var wrap = preview.parentElement;
-          if (wrap) wrap.innerHTML = '<div class="ed-error">Could not preview this image</div>';
+          var holder = preview.closest('.ed-wrap');
+          if (holder) holder.innerHTML = '<div class="ed-error">Could not preview this image</div>';
           return;
         }
         preview.dataset.fallback = '1';
@@ -2773,26 +2835,67 @@
     }
   }
 
+  function updateEditorControl(input) {
+    if (!input) return;
+    var key = input.dataset.adjust;
+    var a = EDITOR_ADJUST.filter(function (x) { return x.key === key; })[0];
+    if (!a) return;
+    var val = Number(input.value);
+    if (!isFinite(val)) val = a.def;
+    var pct = ((val - a.min) / (a.max - a.min)) * 100;
+    input.style.setProperty('--p', pct + '%');
+    var row = input.closest('.ed-slider-row');
+    var label = row && row.querySelector('.ed-slider-val');
+    if (label) label.textContent = editorAdjustText(a, val);
+  }
+
   function updateEditorPreview() {
     var ed = State.editor;
     if (!ed) return;
     var img = $('#ed-preview');
     if (!img) return;
-    var f = EDITOR_FILTERS.filter(function (x) { return x.id === ed.filter; })[0] || EDITOR_FILTERS[0];
-    var swap = ed.rot % 180 !== 0;
-    var wrap = img.parentElement;
+    var canvasWrap = $('#ed-canvas-wrap');
+    var outer = img.closest('.ed-wrap');
     var iw = img.naturalWidth, ih = img.naturalHeight;
-    if (wrap && iw && ih) {
-      var aw = Math.max(40, (wrap.clientWidth || 320) - 16);
-      var ah = Math.max(40, (wrap.clientHeight || 240) - 16);
+    if (canvasWrap && outer && iw && ih) {
+      var swap = ed.rot % 180 !== 0;
+      var aw = Math.max(40, (outer.clientWidth || 320) - 20);
+      var ah = Math.max(40, (outer.clientHeight || 240) - 16);
       var rw = swap ? ih : iw;
       var rh = swap ? iw : ih;
       var fit = Math.min(aw / rw, ah / rh);
-      img.style.width = Math.max(1, Math.round(iw * fit)) + 'px';
-      img.style.height = Math.max(1, Math.round(ih * fit)) + 'px';
+      canvasWrap.style.width = Math.max(1, Math.round(iw * fit)) + 'px';
+      canvasWrap.style.height = Math.max(1, Math.round(ih * fit)) + 'px';
+      canvasWrap.style.transform = 'rotate(' + ed.rot + 'deg) scale(' + (ed.flipH ? -1 : 1) + ',' + (ed.flipV ? -1 : 1) + ')';
     }
-    img.style.transform = 'rotate(' + ed.rot + 'deg) scale(' + (ed.flipH ? -1 : 1) + ',' + (ed.flipV ? -1 : 1) + ')';
-    img.style.filter = f.css === 'none' ? '' : f.css;
+    var css = editorFilterCss(ed);
+    img.style.filter = css === 'none' ? '' : css;
+    var preset = editorPreset(ed);
+    var vig = $('#ed-vignette');
+    if (vig) vig.style.opacity = preset.vignette ? '1' : '0';
+    var tint = $('#ed-tint');
+    if (tint) {
+      var t = editorTint(ed);
+      tint.style.backgroundColor = t ? t.color : 'transparent';
+      tint.style.opacity = t ? String(t.opacity) : '0';
+    }
+  }
+
+  function resetEditor() {
+    var ed = State.editor;
+    if (!ed) return;
+    ed.rot = 0;
+    ed.flipH = false;
+    ed.flipV = false;
+    ed.preset = 'original';
+    ed.adjust = editorDefaultAdjust();
+    $$('.ed-chip', sheetRoot).forEach(function (c) { c.classList.toggle('selected', c.dataset.filter === 'original'); });
+    $$('.ed-slider', sheetRoot).forEach(function (inp) {
+      var key = inp.dataset.adjust;
+      if (key && ed.adjust[key] != null) inp.value = ed.adjust[key];
+      updateEditorControl(inp);
+    });
+    updateEditorPreview();
   }
 
   async function saveEditorCopy() {
@@ -2827,19 +2930,31 @@
     canvas.width = cw; canvas.height = ch;
     var ctx = canvas.getContext('2d');
     if (!ctx) { resetSave(); toast('Could not edit this image'); return; }
-    var f = EDITOR_FILTERS.filter(function (x) { return x.id === ed.filter; })[0] || EDITOR_FILTERS[0];
+    var css = editorFilterCss(ed);
     ctx.translate(cw / 2, ch / 2);
     ctx.rotate(ed.rot * Math.PI / 180);
     ctx.scale(ed.flipH ? -1 : 1, ed.flipV ? -1 : 1);
-    if (f.css !== 'none' && 'filter' in ctx) ctx.filter = f.css;
+    if (css !== 'none' && 'filter' in ctx) ctx.filter = css;
     try { ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih); } catch (e) { resetSave(); toast('Could not edit this image'); return; }
-    if (ed.filter === 'vignette') {
-      ctx.filter = 'none';
-      var g = ctx.createRadialGradient(0, 0, Math.min(cw, ch) * 0.25, 0, 0, Math.max(cw, ch) * 0.72);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if ('filter' in ctx) ctx.filter = 'none';
+    var tint = editorTint(ed);
+    if (tint) {
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.globalAlpha = tint.opacity;
+      ctx.fillStyle = tint.color;
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    if (editorPreset(ed).vignette) {
+      var cx = cw / 2, cy = ch / 2;
+      var outer = Math.sqrt(cx * cx + cy * cy);
+      var g = ctx.createRadialGradient(cx, cy, outer * 0.38, cx, cy, outer);
       g.addColorStop(0, 'rgba(0,0,0,0)');
-      g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      g.addColorStop(1, 'rgba(0,0,0,0.74)');
       ctx.fillStyle = g;
-      ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
+      ctx.fillRect(0, 0, cw, ch);
     }
     var blob = await new Promise(function (resolve) { canvas.toBlob(function (b) { resolve(b); }, 'image/jpeg', 0.92); });
     if (!blob) { resetSave(); toast('Failed to save image'); return; }
@@ -3361,11 +3476,12 @@
         return;
       case 'ed-filter':
         if (State.editor) {
-          State.editor.filter = el.dataset.filter || 'original';
-          $$('.ed-chip', sheetRoot).forEach(function (c) { c.classList.toggle('selected', c.dataset.filter === State.editor.filter); });
+          State.editor.preset = el.dataset.filter || 'original';
+          $$('.ed-chip', sheetRoot).forEach(function (c) { c.classList.toggle('selected', c.dataset.filter === State.editor.preset); });
           updateEditorPreview();
         }
         return;
+      case 'ed-reset': resetEditor(); return;
       case 'ed-save': saveEditorCopy(); return;
     }
   }
@@ -3454,11 +3570,21 @@
     document.addEventListener('click', onDocumentClick);
 
     document.addEventListener('input', function (e) {
-      if (e.target && e.target.id === 'search-input') {
-        State.search.query = e.target.value;
+      var target = e.target;
+      if (target && target.id === 'search-input') {
+        State.search.query = target.value;
         var clr = $('.search-clear');
-        if (clr) clr.hidden = !e.target.value;
+        if (clr) clr.hidden = !target.value;
         renderMainOnly();
+        return;
+      }
+      if (target && target.classList && target.classList.contains('ed-slider') && State.editor) {
+        var key = target.dataset.adjust;
+        var val = Number(target.value);
+        if (!key || !isFinite(val)) return;
+        State.editor.adjust[key] = val;
+        updateEditorControl(target);
+        updateEditorPreview();
       }
     });
 
