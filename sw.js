@@ -1,5 +1,5 @@
 /* Gallery — offline app shell service worker. Media itself lives in IndexedDB and is never sent anywhere. */
-var CACHE = 'gallery-shell-v1.2.4';
+var CACHE = 'gallery-shell-v1.2.5';
 var ASSETS = [
   './',
   'index.html',
@@ -51,16 +51,16 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
+  /* Network-first for everything else, so a new deploy is picked up immediately; cache is the offline fallback. */
   event.respondWith(
-    caches.match(req).then(function (hit) {
-      if (hit) return hit;
-      return fetch(req).then(function (res) {
-        if (res && res.ok && res.type === 'basic') {
-          var copy = res.clone();
-          caches.open(CACHE).then(function (cache) { cache.put(req, copy); });
-        }
-        return res;
-      });
+    fetch(req).then(function (res) {
+      if (res && res.ok && res.type === 'basic') {
+        var copy = res.clone();
+        caches.open(CACHE).then(function (cache) { cache.put(req, copy); });
+      }
+      return res;
+    }).catch(function () {
+      return caches.match(req);
     })
   );
 });

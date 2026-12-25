@@ -3584,3 +3584,6 @@ button.s-row:active {
   from { opacity: 0; transform: translateY(10px) scale(0.94); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+
+.s-row-ico { font-size: 22px; line-height: 24px; color: var(--text-3); flex: 0 0 auto; transition: color 0.18s ease, transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.s-row:active .s-row-ico { color: var(--accent-bright); transform: scale(0.86) rotate(-8deg); }

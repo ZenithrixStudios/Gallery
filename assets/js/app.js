@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var APP_VERSION = '1.2.4';
+  var APP_VERSION = '1.2.5';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -1071,6 +1071,7 @@
       '<h2 class="section-head">File Operations</h2>' +
       sRowToggle('trashEnabled', 'Trash', "After an item is deleted, it's moved to Trash automatically", s.trashEnabled, 'row-trash') +
       sRowValue('trashRetentionDays', 'Trash File Retention Period', '<span class="s-value">' + s.trashRetentionDays + ' ' + (Number(s.trashRetentionDays) === 1 ? 'day' : 'days') + '</span>') +
+      '<button class="s-row has-desc" type="button" data-action="open-trash"><span class="s-text"><span class="s-title">Open Trash</span><span class="s-desc">' + (trashedItems().length ? trashedItems().length + ' item' + (trashedItems().length === 1 ? '' : 's') + ' in Trash — restore or delete forever' : 'Trash is empty — deleted items you added will appear here') + '</span></span><span class="mi s-row-ico">delete_outline</span></button>' +
       sRowSub('excludeFolders', 'Exclude Folders', "Select folders you don't want to scan") +
 
       '<h2 class="section-head">Videos</h2>' +
@@ -4167,7 +4168,30 @@
   /* ------------------------------------------------------------------ */
   /* Init                                                                */
   /* ------------------------------------------------------------------ */
+  function clearWebCaches() {
+    try {
+      if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          regs.forEach(function (r) { try { r.unregister(); } catch (e) {} });
+        }).catch(function () {});
+      }
+    } catch (e) {}
+    try {
+      if (window.caches && caches.keys) {
+        caches.keys().then(function (keys) {
+          keys.forEach(function (k) { try { caches.delete(k); } catch (e) {} });
+        }).catch(function () {});
+      }
+    } catch (e) {}
+  }
+
   function registerServiceWorker() {
+    if (window.AndroidGallery || window.NativeMedia) {
+      /* The Android app ships its assets inside the APK, so a service worker is unnecessary and
+         could otherwise hide newer app.js / app.css behind an older cached copy after an update. */
+      clearWebCaches();
+      return;
+    }
     if (!('serviceWorker' in navigator)) return;
     if (!/^https?:$/.test(location.protocol)) return;
     window.addEventListener('load', function () {
