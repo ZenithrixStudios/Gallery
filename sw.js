@@ -1,5 +1,5 @@
 /* Gallery — offline app shell service worker. Media itself lives in IndexedDB and is never sent anywhere. */
-var CACHE = 'gallery-shell-v1.2.3';
+var CACHE = 'gallery-shell-v1.2.4';
 var ASSETS = [
   './',
   'index.html',
@@ -35,6 +35,8 @@ self.addEventListener('fetch', function (event) {
   if (req.method !== 'GET') return;
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  /* Native media streamed by the Android WebView interceptor is never cached here. */
+  if (url.pathname.indexOf('/__native/') === 0) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

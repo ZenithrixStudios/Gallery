@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var APP_VERSION = '1.2.3';
+  var APP_VERSION = '1.2.4';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -34,6 +34,10 @@
   var State = {
     settings: Store.defaults(),
     items: [],
+    device: [],
+    devById: new Map(),
+    deviceFavs: new Set(),
+    media: { access: 'none', loaded: false, loading: false, lastLoad: 0, count: 0, error: '' },
     byId: new Map(),
     roots: [],
     route: { name: 'tabs', tab: 'albums' },
@@ -141,15 +145,280 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Device media (Android MediaStore bridge: window.NativeMedia)        */
+  /* ------------------------------------------------------------------ */
+  var mediaResumeTimer = null;
+
+  function nativeMedia() {
+    if (window.NativeMedia && typeof window.NativeMedia.getAccess === 'function' && typeof window.NativeMedia.listMedia === 'function') return window.NativeMedia;
+    return null;
+  }
+
+  function hasNativeMedia() { return !!nativeMedia(); }
+
+  function isDeviceItem(item) { return !!(item && item.device); }
+
+  function hasMediaSource(item) { return !!(item && (item.blob || isDeviceItem(item))); }
+
+  /** URL served by the Android WebView interceptor: /__native/thumb|full/image|video/<MediaStore id> */
+  function deviceSrc(item, variant) {
+    return '/__native/' + (variant === 'thumb' ? 'thumb' : 'full') + '/' + (item.kind === 'video' ? 'video' : 'image') + '/' + encodeURIComponent(item.mediaId);
+  }
+
+  function editorFullUrl(item) {
+    if (isDeviceItem(item)) return deviceSrc(item, 'full');
+    return item && item.blob ? urlFor('f:' + item.id, item.blob) : '';
+  }
+
+  function readDeviceAccess() {
+    var nm = nativeMedia();
+    if (!nm) return 'none';
+    try { return String(nm.getAccess() || 'none'); } catch (e) { return 'none'; }
+  }
+
+  function saveDeviceFavs() {
+    Store.setKV('deviceFavorites', Array.from(State.deviceFavs)).catch(function () {});
+  }
+
+  async function setItemsFavorite(items, fav) {
+    var appItems = [];
+    var favChanged = false;
+    items.forEach(function (it) {
+      it.favorite = !!fav;
+      if (isDeviceItem(it)) {
+        if (fav) State.deviceFavs.add(it.id); else State.deviceFavs.delete(it.id);
+        favChanged = true;
+      } else {
+        appItems.push(it);
+      }
+    });
+    if (favChanged) saveDeviceFavs();
+    if (appItems.length) await Store.putItems(appItems);
+  }
+
+  function makeDeviceItem(row) {
+    var kind = row.kind === 'video' ? 'video' : 'image';
+    var mid = String(row.id);
+    var id = 'dev:' + kind + ':' + mid;
+    var album = String(row.album || '').trim() || (kind === 'video' ? 'Videos' : 'Pictures');
+    var name = String(row.name || '').trim() || ((kind === 'video' ? 'video_' : 'IMG_') + mid + (kind === 'video' ? '.mp4' : '.jpg'));
+    var date = Number(row.date) || Number(row.added) || 0;
+    var added = Number(row.added) || date;
+    return {
+      id: id,
+      mediaId: mid,
+      kind: kind,
+      name: name,
+      mime: row.mime || (kind === 'video' ? 'video/mp4' : 'image/jpeg'),
+      size: Number(row.size) || 0,
+      date: date,
+      addedAt: added,
+      album: album,
+      favorite: State.deviceFavs.has(id),
+      trashedAt: null,
+      device: true,
+      source: 'device',
+      blob: null,
+      width: Number(row.width) || 0,
+      height: Number(row.height) || 0,
+      duration: Number(row.duration) || 0,
+      relPath: '/' + album + '/' + name
+    };
+  }
+
+  /** Loads every photo and video from the device MediaStore into memory (no copies stored). */
+  async function loadDeviceMedia(opts) {
+    opts = opts || {};
+    var nm = nativeMedia();
+    if (!nm) { State.media.access = 'none'; return false; }
+    var access = readDeviceAccess();
+    State.media.access = access;
+    if (access === 'none') {
+      if (State.media.loaded) {
+        State.device = [];
+        State.media.loaded = false;
+        State.media.count = 0;
+        rebuildIndex();
+      }
+      return false;
+    }
+    if (State.media.loading) return false;
+    if (!opts.force && Date.now() - (State.media.lastLoad || 0) < 1200) return false;
+    State.media.loading = true;
+    State.media.lastLoad = Date.now();
+    State.media.error = '';
+    if (!opts.silent) {
+      toast('Loading photos and videos from this device…', null, null, 1600);
+      await nextFrame();
+    }
+    var rows;
+    try {
+      rows = JSON.parse(nm.listMedia() || '[]');
+      if (!Array.isArray(rows)) rows = [];
+    } catch (err) {
+      State.media.loading = false;
+      State.media.error = String((err && err.message) || err || 'load failed');
+      if (!opts.silent) toast('Could not read device media');
+      return false;
+    }
+    var device = [];
+    var seen = new Set();
+    rows.forEach(function (row) {
+      if (!row || row.id == null) return;
+      var it = makeDeviceItem(row);
+      if (seen.has(it.id)) return;
+      seen.add(it.id);
+      device.push(it);
+    });
+    State.device = device;
+    State.media.loaded = true;
+    State.media.count = device.length;
+    State.media.loading = false;
+    if (access === 'full') {
+      var changed = false;
+      Array.from(State.deviceFavs).forEach(function (id) {
+        if (!seen.has(id)) { State.deviceFavs.delete(id); changed = true; }
+      });
+      if (changed) saveDeviceFavs();
+    }
+    rebuildIndex();
+    if (State.selection) {
+      Array.from(State.selection.ids).forEach(function (id) { if (!State.byId.has(id)) State.selection.ids.delete(id); });
+    }
+    if (State.viewer) {
+      State.viewer.list = State.viewer.list.filter(function (id) { return State.byId.has(id); });
+      if (!State.viewer.list.length) { closeViewer(); return true; }
+      if (State.viewer.index >= State.viewer.list.length) State.viewer.index = 0;
+    }
+    renderAll(true);
+    if (opts.notify) {
+      var pc = device.filter(function (i) { return i.kind === 'image'; }).length;
+      var vc = device.length - pc;
+      toast(device.length ? ('Showing ' + device.length + ' item' + (device.length === 1 ? '' : 's') + ' from this device (' + pc + ' photo' + (pc === 1 ? '' : 's') + ', ' + vc + ' video' + (vc === 1 ? '' : 's') + ')') : 'No photos or videos found on this device');
+    }
+    return true;
+  }
+
+  /** Removes device items from memory after they were deleted through the system dialog. */
+  function removeDeviceItems(ids) {
+    if (!ids || !ids.length) return 0;
+    var set = new Set(ids);
+    var before = State.device.length;
+    State.device = State.device.filter(function (it) { return !set.has(it.id); });
+    var favChanged = false;
+    set.forEach(function (id) { if (State.deviceFavs.delete(id)) favChanged = true; });
+    if (favChanged) saveDeviceFavs();
+    rebuildIndex();
+    State.media.count = State.device.length;
+    if (State.selection) set.forEach(function (id) { State.selection.ids.delete(id); });
+    if (State.viewer) {
+      var curId = State.viewer.list[State.viewer.index];
+      State.viewer.list = State.viewer.list.filter(function (id) { return State.byId.has(id); });
+      if (!State.viewer.list.length) { closeViewer(); }
+      else if (set.has(curId)) {
+        if (State.viewer.index >= State.viewer.list.length) State.viewer.index = 0;
+        viewerShow(State.viewer.index, { anim: 'fade' });
+      }
+    }
+    return before - State.device.length;
+  }
+
+  /**
+   * Opens the system delete confirmation for device items. `onDone(removedIds)` runs after
+   * the user confirmed and the items were removed from the in-memory library.
+   */
+  function nativeMediaDelete(ids, onDone, silentToast) {
+    var nm = nativeMedia();
+    var devIds = (ids || []).filter(function (id) { return State.devById.has(id); });
+    if (!devIds.length) { if (onDone) onDone([]); return false; }
+    if (!nm || typeof nm.deleteMedia !== 'function') { toast('Deleting device items needs the Android app'); return false; }
+    window.__galleryNativeDelete = function (ok, deletedIds) {
+      delete window.__galleryNativeDelete;
+      if (!ok) {
+        toast('Delete cancelled');
+        renderAll(true);
+        return;
+      }
+      var list = Array.isArray(deletedIds) && deletedIds.length ? deletedIds : devIds;
+      var removed = removeDeviceItems(list);
+      renderAll(true);
+      if (!silentToast) toast(removed === 1 ? 'Deleted from device' : removed + ' items deleted from device');
+      if (onDone) { try { onDone(list); } catch (e) {} }
+    };
+    try {
+      nm.deleteMedia(JSON.stringify(devIds));
+    } catch (err) {
+      delete window.__galleryNativeDelete;
+      toast('Could not delete from device');
+      return false;
+    }
+    return true;
+  }
+
+  async function requestMediaAccessFlow() {
+    var nm = nativeMedia();
+    if (!nm) {
+      toast('Browser mode: choose your photo folder to show all photos and videos', null, null, 2400);
+      chooseFolder();
+      return;
+    }
+    if (typeof nm.requestAccess !== 'function') { toast('All files access is not available'); return; }
+    window.__galleryMediaAccess = async function (status) {
+      delete window.__galleryMediaAccess;
+      if (!State.ready) return;
+      status = status || 'none';
+      State.media.access = status;
+      if (status === 'none') {
+        renderAll(true);
+        toast('Access denied — allow photos and videos to show your library', 'Settings', function () {
+          try { if (nm.openSettings) nm.openSettings(); } catch (e) {}
+        }, 5200);
+        return;
+      }
+      await loadDeviceMedia({ silent: false, notify: true, force: true });
+      if (status === 'partial') {
+        toast('Limited access: only selected photos are shown. Tap “Allow all” for everything.', 'Allow all', function () { requestMediaAccessFlow(); }, 6000);
+      }
+    };
+    try {
+      toast('Waiting for permission…', null, null, 1400);
+      nm.requestAccess();
+    } catch (err) {
+      delete window.__galleryMediaAccess;
+      toast('Could not request access');
+    }
+  }
+
+  function mediaAccessBannerHtml() {
+    if (!hasNativeMedia() || State.media.access === 'full') return '';
+    var partial = State.media.access === 'partial';
+    return '<div class="access-banner">' +
+      '<span class="mi">perm_media</span>' +
+      '<div class="access-banner-text"><strong>' + (partial ? 'Limited photo access' : 'Show all photos & videos') + '</strong>' +
+        (partial ? 'Allow all files access to see every photo and video on this device.' : 'Tap All files access and allow photos and videos to show everything on this device automatically.') +
+      '</div>' +
+      '<button class="access-banner-btn" type="button" data-action="request-media-access">' + (partial ? 'Allow all' : 'All files access') + '</button>' +
+      '</div>';
+  }
+
+  function showAllFilesButton() {
+    return !hasNativeMedia() || State.media.access !== 'full';
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Data helpers                                                        */
   /* ------------------------------------------------------------------ */
   function rebuildIndex() {
     State.byId = new Map();
+    State.devById = new Map();
     State.items.forEach(function (it) { State.byId.set(it.id, it); });
+    State.device.forEach(function (it) { State.byId.set(it.id, it); State.devById.set(it.id, it); });
   }
 
   function liveItems() {
-    return State.items.filter(function (i) { return !i.trashedAt; });
+    var appLive = State.items.filter(function (i) { return !i.trashedAt; });
+    if (!State.device.length) return appLive;
+    return appLive.concat(State.device);
   }
 
   function trashedItems() {
@@ -292,7 +561,7 @@
   function mediaTile(item) {
     var isVideo = item.kind === 'video';
     var selected = !!(State.selection && State.selection.ids.has(item.id));
-    var broken = !item.blob;
+    var broken = !hasMediaSource(item);
     return '<button class="tile' + (selected ? ' is-selected' : '') + (broken ? ' is-broken' : '') + '" type="button" data-action="tile" data-id="' + esc(item.id) + '" data-media-id="' + esc(item.id) + '" data-longpress="1" aria-label="' + esc(item.name) + '">' +
       '<span class="tile-fallback mi">' + (isVideo ? 'movie' : 'image') + '</span>' +
       (isVideo && !broken ? videoBadge(item) : '') +
@@ -360,6 +629,10 @@
     if (!item) { el.classList.add('is-broken'); return; }
     el.dataset.loading = '1';
     try {
+      if (isDeviceItem(item)) {
+        appendImage(el, deviceSrc(item, 'thumb'));
+        return;
+      }
       if (!item.blob) { el.classList.add('is-broken'); el.dataset.loading = ''; return; }
       var thumb = await Store.getThumb(id).catch(function () { return null; });
       var thumbUrl = thumb && thumb.blob ? urlFor('t:' + id, thumb.blob) : null;
@@ -596,16 +869,20 @@
   /* ------------------------------------------------------------------ */
   function emptyStateHtml(kind) {
     var map = {
-      photos: { icon: 'photo_library', title: 'No photos or videos yet', desc: 'Choose a folder or select files from your device to start your gallery.' },
-      videos: { icon: 'smart_display', title: 'No videos yet', desc: 'Choose a folder or select videos from your device to see them here.' },
-      albums: { icon: 'photo_album', title: 'No albums yet', desc: 'Albums are created automatically from the folders you add. Choose a folder or select files to begin.' },
+      photos: { icon: 'photo_library', title: 'No photos or videos yet', desc: 'Allow all files access to show every photo and video on this device, or choose a folder to start your gallery.' },
+      videos: { icon: 'smart_display', title: 'No videos yet', desc: 'Allow all files access to show every video on this device, or choose a folder.' },
+      albums: { icon: 'photo_album', title: 'No albums yet', desc: 'Albums are created automatically from your device photos and videos. Allow all files access to show everything at once.' },
       trash: { icon: 'delete_outline', title: 'Trash is empty', desc: 'Items you delete will appear here before they are permanently removed.' }
     };
     var cfg = map[kind] || map.photos;
+    var allFilesBtn = showAllFilesButton()
+      ? '<button class="btn btn-primary" type="button" data-action="request-media-access"><span class="mi">perm_media</span>All files access</button>'
+      : '';
     var actions = kind === 'trash'
       ? '<div class="empty-actions"><button class="btn btn-ghost" type="button" data-action="go-back"><span class="mi">arrow_back</span>Back to Gallery</button></div>'
       : '<div class="empty-actions">' +
-          '<button class="btn btn-primary" type="button" data-action="choose-folder"><span class="mi">folder_open</span>Choose folder</button>' +
+          allFilesBtn +
+          '<button class="btn ' + (allFilesBtn ? 'btn-ghost' : 'btn-primary') + '" type="button" data-action="choose-folder"><span class="mi">folder_open</span>Choose folder</button>' +
           '<button class="btn btn-ghost" type="button" data-action="pick-files"><span class="mi">add_photo_alternate</span>Select files</button>' +
         '</div>' +
         '<div class="empty-privacy"><span class="mi">lock</span>Your media stays private on this device</div>';
@@ -628,18 +905,19 @@
   }
 
   function renderMediaView(tab) {
+    var banner = mediaAccessBannerHtml();
     var all = liveItems();
     if (tab === 'videos') all = all.filter(function (i) { return i.kind === 'video'; });
-    if (!all.length) return emptyStateHtml(tab === 'videos' ? 'videos' : 'photos');
+    if (!all.length) return banner + emptyStateHtml(tab === 'videos' ? 'videos' : 'photos');
     var q = searchQuery();
     var list = all.filter(function (i) { return matchesSearch(i, q); });
-    if (!list.length) return noResultsHtml();
+    if (!list.length) return banner + noResultsHtml();
     if (tab === 'videos') {
       var videoAlbums = getAlbums('video').filter(function (a) { return !q || a.name.toLowerCase().indexOf(q) !== -1; });
-      return albumCardsView(videoAlbums, true);
+      return banner + albumCardsView(videoAlbums, true);
     }
     var groups = groupsByDate(list, State.settings.defaultSort);
-    return groups.map(function (g) {
+    return banner + groups.map(function (g) {
       return '<section class="date-group"><h2 class="date-header">' + escHtml(g.label) + '</h2><div class="media-grid">' + g.items.map(mediaTile).join('') + '</div></section>';
     }).join('');
   }
@@ -657,7 +935,20 @@
         '<span class="album-name">Favorites <span class="album-count">(' + favs.length + ')</span></span>' +
         '</button>';
     }
-    var cards = favCard + albums.map(function (album) {
+    var trashCard = '';
+    var tq = searchQuery();
+    if (!videoOnly) {
+      var trashCount = trashedItems().length;
+      if (trashCount > 0 && (!tq || 'trash'.indexOf(tq) !== -1)) {
+        trashCard = '<button class="album-card trash-card" type="button" data-action="open-trash" aria-label="Trash (' + trashCount + ')">' +
+          '<span class="album-cover trash-cover">' +
+            '<span class="tile-fallback mi">delete_outline</span>' +
+          '</span>' +
+          '<span class="album-name">Trash <span class="album-count">(' + trashCount + ')</span></span>' +
+          '</button>';
+      }
+    }
+    var cards = favCard + trashCard + albums.map(function (album) {
       var pinned = !videoOnly && pins.indexOf(album.name) !== -1;
       var cover = album.cover;
       return '<button class="album-card" type="button" data-action="open-album" data-album="' + esc(album.name) + '" data-longpress="1" aria-label="' + esc(album.name + ' (' + album.count + ')') + '">' +
@@ -672,11 +963,15 @@
   }
 
   function renderAlbumsView() {
-    if (!liveItems().length) return emptyStateHtml('albums');
+    var banner = mediaAccessBannerHtml();
+    var liveCount = liveItems().length;
+    var trashCount = trashedItems().length;
+    if (!liveCount && !trashCount) return banner + emptyStateHtml('albums');
     var q = searchQuery();
     var albums = getAlbums().filter(function (a) { return !q || a.name.toLowerCase().indexOf(q) !== -1; });
-    if (!albums.length) return noResultsHtml();
-    return albumCardsView(albums, false);
+    var trashVisible = trashCount > 0 && (!q || 'trash'.indexOf(q) !== -1);
+    if (!albums.length && !trashVisible) return banner + noResultsHtml();
+    return banner + albumCardsView(albums, false);
   }
 
   function renderAlbumView(name) {
@@ -1303,6 +1598,8 @@
   /* ------------------------------------------------------------------ */
   async function trashItems(ids, opts) {
     opts = opts || {};
+    /* Device items are never stored in the local library — they are deleted through the system dialog instead. */
+    ids = (ids || []).filter(function (id) { var it = State.byId.get(id); return it && !isDeviceItem(it); });
     if (!ids.length) return 0;
     if (!State.settings.trashEnabled) {
       var doDelete = async function () {
@@ -1350,7 +1647,8 @@
   }
 
   async function permanentlyDelete(ids) {
-    if (!ids || !ids.length) return 0;
+    ids = (ids || []).filter(function (id) { var it = State.byId.get(id); return it && !isDeviceItem(it); });
+    if (!ids.length) return 0;
     await Store.deleteItems(ids);
     ids.forEach(function (id) {
       revokeUrl('f:' + id);
@@ -1532,6 +1830,13 @@
   function openMainMenu() {
     var tab = State.route.tab;
     var body = '';
+    if (hasNativeMedia()) {
+      if (State.media.access === 'full') body += menuBtn('media-refresh', mi('refresh'), 'Refresh device media', State.media.count + ' photo' + (State.media.count === 1 ? '' : 's') + ' and videos on this device');
+      else if (State.media.access === 'partial') body += menuBtn('media-access', mi('perm_media'), 'All files access', 'Limited access — allow all photos and videos');
+      else body += menuBtn('media-access', mi('perm_media'), 'All files access', 'Show all photos and videos on this device');
+    } else {
+      body += menuBtn('media-access', mi('perm_media'), 'All files access', 'Choose your photo folder to show everything');
+    }
     if (tab === 'photos' || tab === 'videos') body += menuBtn('select', mi('check_box_outline_blank'), 'Select', 'Choose multiple items');
     body += menuBtn('sort', mi('sort'), tab === 'albums' ? 'Sort albums' : 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort));
     var favCount = liveItems().filter(function (i) { return i.favorite; }).length;
@@ -1542,7 +1847,9 @@
     body += menuBtn('help', mi('help'), 'Help & tips', 'How to use Gallery');
     openSheet({ title: tab === 'albums' ? 'Albums' : (tab === 'videos' ? 'Videos' : 'Photos'), body: body });
     State.sheet.onMenuPick = async function (val) {
-      if (val === 'select') enterSelection([], 'media');
+      if (val === 'media-access') requestMediaAccessFlow();
+      else if (val === 'media-refresh') loadDeviceMedia({ silent: false, notify: true, force: true });
+      else if (val === 'select') enterSelection([], 'media');
       else if (val === 'sort') openSortSheet();
       else if (val === 'favorites') openFavorites();
       else if (val === 'choose-folder') chooseFolder();
@@ -1574,18 +1881,7 @@
         renderAll();
         toast(pinned ? 'Album unpinned' : 'Album pinned to top');
       } else if (val === 'delete' && !isFav) {
-        var ids = liveItems().filter(function (i) { return i.album === name; }).map(function (i) { return i.id; });
-        if (!ids.length) return;
-        confirmSheet({
-          title: 'Delete album?',
-          message: 'All ' + ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' in “' + name + '” will be moved to Trash.',
-          confirmLabel: 'Delete',
-          danger: true,
-          onConfirm: async function () {
-            var moved = await trashItems(ids, { silent: true });
-            if (moved) { goBackToTabs(); toast('Album moved to Trash'); }
-          }
-        });
+        deleteAlbumFlow(name);
       }
     };
   }
@@ -1684,6 +1980,11 @@
       confirmLabel: stats.count ? 'Clear' : 'OK',
       danger: false,
       onConfirm: async function () {
+        var nm = nativeMedia();
+        var clearedNative = false;
+        try {
+          if (nm && typeof nm.clearThumbCache === 'function') { nm.clearThumbCache(); clearedNative = true; }
+        } catch (e) {}
         if (stats.count) {
           revokeAllUrls('t:');
           await Store.clearThumbs();
@@ -1694,8 +1995,8 @@
             Array.prototype.slice.call(el.querySelectorAll('.tile-el')).forEach(function (c) { c.remove(); });
           });
           renderAll(true);
-          toast('Cache cleared');
         }
+        if (stats.count || clearedNative) toast('Cache cleared');
       }
     });
   }
@@ -1704,7 +2005,7 @@
     var sections = [
       ['Your media stays on your device', 'Gallery reads the photos and videos you choose directly from your device storage. Nothing is uploaded, synced, or shared with anyone. There are no accounts and no analytics.'],
       ['Local storage', 'Your settings, pinned albums, album covers, playback progress, and preview thumbnails are saved in the app’s local storage on this device. Uninstalling the app or clearing its data removes them.'],
-      ['Permissions', 'Gallery opens your device’s system file picker when you choose files or a folder, and opens the camera app only when you take a photo. It does not request broad storage or all-files access, and the Android app declares no internet permission.'],
+      ['Permissions', 'Gallery asks for Photos and videos access (All files access) only when you tap “All files access”, so it can show every photo and video saved on this device. You can also add media manually through the system folder or file picker, and the camera opens only when you take a photo. The Android app declares no internet permission.'],
       ['No ads, no tracking', 'Gallery contains no advertising SDKs, trackers, or third-party network requests. The app works fully offline.'],
       ['Your choices', 'You can clear cached previews in Settings, empty Trash at any time, or remove the app to delete all locally stored data.']
     ];
@@ -1728,6 +2029,7 @@
         '<div class="info-row"><span class="info-label">Platform</span><span class="info-value">' + (isAndroid ? 'Android app' : 'Web app') + '</span></div>' +
         '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
         '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
+        (hasNativeMedia() ? '<div class="info-row"><span class="info-label">All files access</span><span class="info-value">' + (State.media.access === 'full' ? 'Allowed' : State.media.access === 'partial' ? 'Limited' : 'Not allowed') + ' · ' + State.media.count + ' device items</span></div>' : '') +
         '</div>',
       actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
     });
@@ -1735,15 +2037,17 @@
 
   function openHelp() {
     var faqs = [
-      ['How do I add my photos and videos?', 'Open Photos or Albums and tap Choose folder or Select files. On Android this opens the system file picker. Nothing is uploaded — your media stays on this device. You can also tap the camera button to take a photo with your device’s camera.'],
+      ['How do I show all photos and videos on my device?', 'Tap All files access on the Photos, Videos or Albums screen (or in the menu). Android asks for Photos and videos permission; allow it and every photo and video on your device appears automatically, grouped into albums. If you choose limited access, a banner lets you allow everything with one tap. Nothing is uploaded — your media stays on this device.'],
+      ['How do I add media from one folder only?', 'Open Photos or Albums and tap Choose folder or Select files. On Android this opens the system picker so you can add just the folder or files you want. You can also tap the camera button to take a photo with your device’s camera.'],
+      ['What happens when I delete a device photo?', 'Photos and videos shown through All files access stay in place on your device. Deleting one opens Android’s own confirmation dialog and removes it from device storage permanently. Items you added manually are kept in Trash first (see Trash).'],
       ['Why are some files missing?', 'Gallery shows image and video formats your device can decode. Formats such as HEIC, RAW, or unusual codecs may be skipped. Duplicate files are added only once.'],
-      ['How does Trash work?', 'Deleted items are kept in Trash for the retention period set in Settings, then removed automatically. Open Trash from Settings to restore items or delete them forever.'],
+      ['How does Trash work?', 'Deleted items you added are kept in Trash for the retention period set in Settings, then removed automatically. While Trash has at least one item, a Trash album card appears at the start of Albums so you can restore items or delete them forever. The card disappears again when Trash is empty.'],
       ['How do I pin an album?', 'Press and hold an album in Albums, then choose Pin to top. Pinned albums stay ahead of the rest.'],
       ['How do I set an album cover?', 'Open any photo in the album, open More options and choose Set as cover. The chosen photo becomes that album’s cover.'],
       ['How do I start a slideshow?', 'Open any photo and tap Slideshow. Change the interval, transition, and random play in Settings. Tap the screen to stop a slideshow.'],
       ['How do I use the viewer?', 'Swipe left or right to move between items, pinch or double-tap to zoom, and swipe down to close. Videos keep their last playback position when Remember the last playback progress is on. While watching a video, double-tap the left or right side of the screen to rewind or fast-forward.'],
       ['How do I find my favorites?', 'Tap the heart on any photo or video in the viewer or selection bar. Favorites appear as a dedicated card at the start of Albums and in the Photos menu.'],
-      ['How do I edit a photo?', 'Open a photo, open More options and choose Edit. Rotate, flip, apply a filter, then tap Save copy to keep the original and save the edited photo as a new item.'],
+      ['How do I edit a photo?', 'Open a photo, open More options and choose Edit. Tap an adjustment button (Brightness, Contrast, Saturation or Warmth) to reveal its slider, drag to tune it live, pick a filter, then tap Save copy to keep the original and save the edited photo as a new item.'],
       ['How do I change the grid size?', 'In selection mode open the menu and choose Column count, or set it from Settings. You can pick between 1 and 10 columns.'],
       ['Where is my data stored?', 'Everything — media, previews, and settings — is stored locally in this app on this device. Gallery has no servers, no accounts, and no ads.']
     ];
@@ -1796,6 +2100,7 @@
       rows.push(['Resolution', item.width + ' * ' + item.height + ' (' + mp + 'MP)']);
     }
     if (item.kind === 'video' && item.duration) rows.push(['Duration', Media.formatDuration(item.duration)]);
+    if (isDeviceItem(item)) rows.push(['Source', 'Device storage (MediaStore)']);
     rows.push(['Last Modified', formatInfoStamp(item.date)]);
     rows.push(['Date Added', formatInfoStamp(item.addedAt || item.date)]);
     var rot = v.rotations && v.rotations[item.id];
@@ -2102,6 +2407,13 @@
     var names = [];
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
+      if (isDeviceItem(item)) {
+        if (typeof bridge.addMediaUri === 'function' && bridge.addMediaUri(item.kind, item.mediaId, item.mime || '')) {
+          names.push(item.name || ('gallery-' + (i + 1) + (item.kind === 'video' ? '.mp4' : '.jpg')));
+          continue;
+        }
+        continue;
+      }
       var blob = item.blob;
       if (!blob) continue;
       var mime = item.mime || blob.type || 'application/octet-stream';
@@ -2121,7 +2433,7 @@
   }
 
   async function shareItems(items) {
-    items = (items || []).filter(function (i) { return i.blob; });
+    items = (items || []).filter(hasMediaSource);
     if (!items.length) { toast('Nothing to share'); return; }
 
     /* Real system share sheet inside the Android app */
@@ -2136,6 +2448,7 @@
     }
 
     var files = items.map(function (i) {
+      if (!i.blob) return null;
       try { return new File([i.blob], i.name, { type: i.mime || i.blob.type || 'application/octet-stream' }); }
       catch (e) { return null; }
     }).filter(Boolean);
@@ -2295,16 +2608,20 @@
   async function mountViewerItem(item, token) {
     var v = State.viewer;
     if (!v) return;
-    if (!item.blob) {
+    if (!hasMediaSource(item)) {
       wrapEl.innerHTML = viewerUnavailable('This item is no longer available on this device.');
       return;
     }
     var url = null;
-    if (item.kind === 'image' && !State.settings.highestQuality) {
-      var thumb = await Store.getThumb(item.id).catch(function () { return null; });
-      if (thumb && thumb.blob) url = urlFor('t:' + item.id, thumb.blob);
+    if (isDeviceItem(item)) {
+      url = deviceSrc(item, 'full');
+    } else {
+      if (item.kind === 'image' && !State.settings.highestQuality) {
+        var thumb = await Store.getThumb(item.id).catch(function () { return null; });
+        if (thumb && thumb.blob) url = urlFor('t:' + item.id, thumb.blob);
+      }
+      if (!url) url = urlFor('f:' + item.id, item.blob);
     }
-    if (!url) url = urlFor('f:' + item.id, item.blob);
     if (token !== viewerToken || !State.viewer) return;
     var loading = $('#viewer-loading');
 
@@ -2558,10 +2875,11 @@
     var v = State.viewer;
     var item = currentViewerItem();
     if (!v || !item) return;
-    item.favorite = !item.favorite;
-    await Store.putItems([item]);
+    var nextFav = !item.favorite;
+    await setItemsFavorite([item], nextFav);
     renderViewerTop();
     renderViewerBottom();
+    renderAll(true);
     toast(item.favorite ? 'Added to favorites' : 'Removed from favorites');
   }
 
@@ -2582,6 +2900,11 @@
     var v = State.viewer;
     var item = currentViewerItem();
     if (!v || !item) return;
+    if (isDeviceItem(item)) {
+      /* Device files are removed for real through the system delete dialog. */
+      nativeMediaDelete([item.id]);
+      return;
+    }
     if (State.settings.trashEnabled) {
       item.trashedAt = Date.now();
       await Store.putItems([item]);
@@ -2633,17 +2956,21 @@
     var v = State.viewer;
     var item = currentViewerItem();
     if (!v || !item) return;
+    var deviceItem = isDeviceItem(item);
+    var menuItems = [];
+    /* Rename / move / copy change the app's own library records, so they are only offered for added items. */
+    if (!deviceItem) {
+      menuItems.push({ value: 'copy-to', label: 'Copy to' });
+      menuItems.push({ value: 'move-to', label: 'Move to' });
+    }
+    menuItems.push({ value: 'edit', label: 'Edit' });
+    if (!deviceItem) menuItems.push({ value: 'rename', label: 'Rename' });
+    menuItems.push({ value: 'set-as-cover', label: 'Set as cover' });
+    menuItems.push({ value: 'filename', label: v.showFilename ? 'Hide filename' : 'Show filename' });
     openPopup({
       dim: true,
       menuClass: 'menu-viewer',
-      items: [
-        { value: 'copy-to', label: 'Copy to' },
-        { value: 'move-to', label: 'Move to' },
-        { value: 'edit', label: 'Edit' },
-        { value: 'rename', label: 'Rename' },
-        { value: 'set-as-cover', label: 'Set as cover' },
-        { value: 'filename', label: v.showFilename ? 'Hide filename' : 'Show filename' }
-      ],
+      items: menuItems,
       onPick: async function (val) {
         if (val === 'copy-to' || val === 'move-to') return openAlbumTargetSheet(val === 'copy-to');
         else if (val === 'edit') return openQuickEditor(item);
@@ -2772,26 +3099,117 @@
     return { color: 'rgb(64, 140, 255)', opacity: Math.min(0.85, (Math.abs(w) / 50) * 0.8) };
   }
 
-  function editorSliderRow(a) {
-    var pct = ((a.def - a.min) / (a.max - a.min)) * 100;
-    return '<label class="ed-slider-row">' +
+  var EDITOR_ADJUST_ICONS = {
+    brightness: 'brightness_high',
+    contrast: 'filter',
+    saturation: 'auto_awesome',
+    warmth: 'tune'
+  };
+  var EDITOR_ADJUST_COLORS = {
+    brightness: '#f6c343',
+    contrast: '#9aa7ff',
+    saturation: '#ff7ab8',
+    warmth: '#ff9640'
+  };
+  var EDITOR_ADJUST_HINTS = {
+    brightness: 'Darker  ←→  Brighter',
+    contrast: 'Softer  ←→  Stronger',
+    saturation: 'Muted  ←→  Vivid',
+    warmth: 'Cooler  ←→  Warmer'
+  };
+
+  function editorSliderRow(a, value) {
+    var v = value == null ? a.def : Number(value);
+    var pct = ((v - a.min) / (a.max - a.min)) * 100;
+    return '<label class="ed-slider-row" data-row="' + a.key + '">' +
       '<span class="ed-slider-label">' + escHtml(a.label) + '</span>' +
-      '<input class="ed-slider" type="range" min="' + a.min + '" max="' + a.max + '" step="' + a.step + '" value="' + a.def + '" data-adjust="' + a.key + '" style="--p:' + pct + '%" aria-label="' + escHtml(a.label) + '">' +
-      '<span class="ed-slider-val" data-val="' + a.key + '">' + escHtml(editorAdjustText(a, a.def)) + '</span>' +
+      '<input class="ed-slider" type="range" min="' + a.min + '" max="' + a.max + '" step="' + a.step + '" value="' + v + '" data-adjust="' + a.key + '" style="--p:' + pct + '%" aria-label="' + escHtml(a.label) + '">' +
+      '<span class="ed-slider-val" data-val="' + a.key + '">' + escHtml(editorAdjustText(a, v)) + '</span>' +
     '</label>';
   }
 
+  function editorAdjustButton(a, value) {
+    var v = value == null ? a.def : Number(value);
+    var changed = v !== a.def;
+    return '<button class="ed-adjust-btn' + (changed ? ' changed' : '') + '" type="button" data-action="ed-adjust-toggle" data-adjust-key="' + a.key + '" aria-expanded="false" style="--ad-col:' + EDITOR_ADJUST_COLORS[a.key] + '">' +
+      '<span class="mi ed-adjust-ico">' + EDITOR_ADJUST_ICONS[a.key] + '</span>' +
+      '<span class="ed-adjust-name">' + escHtml(a.label) + '</span>' +
+      '<span class="ed-adjust-val" data-val="' + a.key + '">' + escHtml(editorAdjustText(a, v)) + '</span>' +
+    '</button>';
+  }
+
+  function editorAdjustByKey(key) {
+    return EDITOR_ADJUST.filter(function (x) { return x.key === key; })[0] || null;
+  }
+
+  function updateEditorAdjustButtons(ed) {
+    if (!ed) return;
+    $$('.ed-adjust-btn', sheetRoot).forEach(function (btn) {
+      var key = btn.dataset.adjustKey;
+      var a = editorAdjustByKey(key);
+      if (!a) return;
+      var v = Number(ed.adjust[key]);
+      if (!isFinite(v)) v = a.def;
+      var open = ed.adjustOpen === key;
+      btn.classList.toggle('active', open);
+      btn.classList.toggle('changed', v !== a.def);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      var badge = btn.querySelector('.ed-adjust-val');
+      if (badge) badge.textContent = editorAdjustText(a, v);
+    });
+  }
+
+  /** One slider at a time: tap a button to reveal its slider, tap again to collapse, tap another to swap. */
+  function setEditorAdjustOpen(key) {
+    var ed = State.editor;
+    if (!ed) return;
+    var panel = $('#ed-adjust-panel', sheetRoot);
+    var inner = $('#ed-adjust-inner', sheetRoot);
+    if (!panel || !inner) return;
+    var a = editorAdjustByKey(key);
+    if (!a || ed.adjustOpen === key) {
+      ed.adjustOpen = null;
+      panel.classList.remove('open');
+      panel.setAttribute('aria-hidden', 'true');
+      panel.dataset.key = '';
+      updateEditorAdjustButtons(ed);
+      return;
+    }
+    var switching = !!ed.adjustOpen && ed.adjustOpen !== key;
+    ed.adjustOpen = key;
+    inner.innerHTML = editorSliderRow(a, ed.adjust[key]) + '<div class="ed-adjust-hint" data-hint="' + key + '">' + escHtml(EDITOR_ADJUST_HINTS[key] || '') + '</div>';
+    var input = inner.querySelector('.ed-slider');
+    if (input) updateEditorControl(input);
+    panel.dataset.key = key;
+    panel.setAttribute('aria-hidden', 'false');
+    panel.classList.remove('open');
+    void panel.offsetWidth;
+    panel.classList.add('open');
+    if (switching) {
+      var row = inner.querySelector('.ed-slider-row');
+      if (row) {
+        row.classList.remove('swap-in');
+        void row.offsetWidth;
+        row.classList.add('swap-in');
+      }
+    }
+    updateEditorAdjustButtons(ed);
+  }
+
   async function openQuickEditor(item) {
-    if (!item || item.kind !== 'image' || !item.blob) { toast('Editing is only available for photos'); return; }
-    var ed = { item: item, rot: 0, flipH: false, flipV: false, preset: 'original', adjust: editorDefaultAdjust(), saving: false };
+    if (!item || item.kind !== 'image' || !hasMediaSource(item)) { toast('Editing is only available for photos'); return; }
+    var ed = { item: item, rot: 0, flipH: false, flipV: false, preset: 'original', adjust: editorDefaultAdjust(), adjustOpen: null, saving: false };
     State.editor = ed;
-    var thumb = await Store.getThumb(item.id).catch(function () { return null; });
-    var fullSrc = urlFor('f:' + item.id, item.blob);
-    var src = thumb && thumb.blob ? urlFor('t:' + item.id, thumb.blob) : fullSrc;
+    var fullSrc = editorFullUrl(item);
+    var src = fullSrc;
+    if (!isDeviceItem(item)) {
+      var thumb = await Store.getThumb(item.id).catch(function () { return null; });
+      if (thumb && thumb.blob) src = urlFor('t:' + item.id, thumb.blob);
+    }
     var chips = EDITOR_FILTERS.map(function (f) {
       return '<button class="ed-chip' + (f.id === 'original' ? ' selected' : '') + '" type="button" data-action="ed-filter" data-filter="' + f.id + '">' + escHtml(f.label) + '</button>';
     }).join('');
-    var sliders = EDITOR_ADJUST.map(editorSliderRow).join('');
+    var adjustButtons = EDITOR_ADJUST.map(function (a) { return editorAdjustButton(a, ed.adjust[a.key]); }).join('');
     openSheet({
       title: 'Edit',
       body: '<div class="ed-body">' +
@@ -2807,7 +3225,12 @@
             '<button class="ed-btn" type="button" data-action="ed-flip-v">' + Icons.flipGlyph(true) + '<span>Flip V</span></button>' +
           '</div>' +
           '<div class="ed-section-head"><span>Adjust</span><button class="ed-reset" type="button" data-action="ed-reset">Reset</button></div>' +
-          '<div class="ed-adjust">' + sliders + '</div>' +
+          '<div class="ed-adjust" id="ed-adjust">' +
+            '<div class="ed-adjust-tabs" role="tablist" aria-label="Adjustments">' + adjustButtons + '</div>' +
+            '<div class="ed-adjust-panel" id="ed-adjust-panel" aria-hidden="true">' +
+              '<div class="ed-adjust-inner" id="ed-adjust-inner"></div>' +
+            '</div>' +
+          '</div>' +
           '<div class="ed-section-head"><span>Filters</span></div>' +
           '<div class="ed-filters">' + chips + '</div>' +
         '</div>',
@@ -2847,6 +3270,7 @@
     var row = input.closest('.ed-slider-row');
     var label = row && row.querySelector('.ed-slider-val');
     if (label) label.textContent = editorAdjustText(a, val);
+    if (State.editor) updateEditorAdjustButtons(State.editor);
   }
 
   function updateEditorPreview() {
@@ -2895,6 +3319,7 @@
       if (key && ed.adjust[key] != null) inp.value = ed.adjust[key];
       updateEditorControl(inp);
     });
+    updateEditorAdjustButtons(ed);
     updateEditorPreview();
   }
 
@@ -2914,7 +3339,7 @@
     }
     var preview = $('#ed-preview');
     if (preview) updateEditorPreview();
-    var fullSrc = urlFor('f:' + item.id, item.blob);
+    var fullSrc = editorFullUrl(item);
     var img = await new Promise(function (resolve) {
       var im = new Image();
       im.onload = function () { resolve(im); };
@@ -3204,24 +3629,69 @@
   /* ------------------------------------------------------------------ */
   /* Album context menu & delete flow                                    */
   /* ------------------------------------------------------------------ */
+  function splitItemIds(ids) {
+    var appIds = [], devIds = [];
+    (ids || []).forEach(function (id) {
+      if (State.devById.has(id)) devIds.push(id);
+      else if (State.byId.has(id)) appIds.push(id);
+    });
+    return { appIds: appIds, devIds: devIds };
+  }
+
+  /** Deletes a mixed selection: device items via the system dialog first, then local items. */
+  async function deleteSelectedItems(ids) {
+    var parts = splitItemIds(ids);
+    var finishLocal = async function () {
+      if (parts.appIds.length) {
+        await trashItems(parts.appIds);
+        renderAll(true);
+      }
+    };
+    if (parts.devIds.length) {
+      nativeMediaDelete(parts.devIds, function () { finishLocal(); });
+    } else {
+      await finishLocal();
+    }
+  }
+
+  /** Shared album deletion: device items are deleted from the device, added items go to Trash. */
+  function runAlbumDelete(name, ids, onFinished) {
+    var parts = splitItemIds(ids);
+    var usingTrash = !!State.settings.trashEnabled;
+    var finish = async function () {
+      if (parts.appIds.length) await trashItems(parts.appIds, { silent: true, confirm: false });
+      onFinished();
+    };
+    if (parts.devIds.length) {
+      nativeMediaDelete(parts.devIds, function () { finish(); }, true);
+    } else {
+      finish();
+    }
+  }
+
   function deleteAlbumFlow(name) {
     var ids = liveItems().filter(function (i) { return i.album === name; }).map(function (i) { return i.id; });
     if (!ids.length) return;
+    var parts = splitItemIds(ids);
     var usingTrash = !!State.settings.trashEnabled;
+    var detail = '';
+    if (parts.devIds.length && parts.appIds.length) {
+      detail = parts.devIds.length + ' item' + (parts.devIds.length === 1 ? '' : 's') + ' will be deleted from this device and ' + parts.appIds.length + ' ' + (usingTrash ? 'moved to Trash' : 'permanently deleted') + '.';
+    } else if (parts.devIds.length) {
+      detail = 'All ' + parts.devIds.length + ' item' + (parts.devIds.length === 1 ? '' : 's') + ' in “' + name + '” will be deleted from this device. This cannot be undone.';
+    } else {
+      detail = 'All ' + ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' in “' + name + '” will be ' + (usingTrash ? 'moved to Trash.' : 'permanently deleted.');
+    }
     confirmSheet({
       title: 'Delete album?',
-      message: 'All ' + ids.length + ' item' + (ids.length === 1 ? '' : 's') + ' in “' + name + '” will be ' + (usingTrash ? 'moved to Trash.' : 'permanently deleted.'),
+      message: detail,
       confirmLabel: 'Delete',
       danger: true,
       onConfirm: async function () {
-        await trashItems(ids, { silent: true, confirm: false });
-        if (State.route.name === 'album' && State.route.album === name) {
-          goBackToTabs();
-          toast('Album deleted');
-        } else {
-          renderAll(true);
-          toast('Album deleted');
-        }
+        runAlbumDelete(name, ids, function () {
+          if (State.route.name === 'album' && State.route.album === name) { goBackToTabs(); toast('Album deleted'); }
+          else { renderAll(true); toast('Album deleted'); }
+        });
       }
     });
   }
@@ -3305,8 +3775,7 @@
         var sel = selectedItems();
         if (!sel.length) return;
         var makeFav = !sel.every(function (i) { return i.favorite; });
-        sel.forEach(function (i) { i.favorite = makeFav; });
-        await Store.putItems(sel);
+        await setItemsFavorite(sel, makeFav);
         exitSelection(true);
         renderAll(true);
         toast(makeFav ? 'Added ' + sel.length + ' item' + (sel.length === 1 ? '' : 's') + ' to favorites' : 'Removed from favorites');
@@ -3316,7 +3785,7 @@
         if (!State.selection) return;
         var delIds = Array.from(State.selection.ids);
         State.selection = null;
-        await trashItems(delIds);
+        await deleteSelectedItems(delIds);
         renderAll(true);
         return;
       }
@@ -3353,6 +3822,7 @@
         else { State.search = { active: false, query: '' }; renderAll(true); }
         return;
       case 'open-camera': openCamera(); return;
+      case 'request-media-access': requestMediaAccessFlow(); return;
       case 'choose-folder': chooseFolder(); return;
       case 'pick-files': pickFiles(); return;
       case 'open-sort': openSortSheet(); return;
@@ -3481,6 +3951,7 @@
           updateEditorPreview();
         }
         return;
+      case 'ed-adjust-toggle': setEditorAdjustOpen(el.dataset.adjustKey); return;
       case 'ed-reset': resetEditor(); return;
       case 'ed-save': saveEditorCopy(); return;
     }
@@ -3721,6 +4192,10 @@
     State.settings = await Store.loadSettings();
     State.items = await Store.getAllItems();
     rebuildIndex();
+    try {
+      var savedFavs = await Store.getKV('deviceFavorites');
+      if (Array.isArray(savedFavs)) State.deviceFavs = new Set(savedFavs.filter(function (x) { return typeof x === 'string'; }));
+    } catch (e) {}
     try { State.roots = await Store.getRoots(); } catch (e) { State.roots = []; }
     if (!Array.isArray(State.roots)) State.roots = [];
     applyTheme();
@@ -3737,6 +4212,13 @@
 
     State.ready = true;
     renderAll(false);
+    /* Device media: auto-load every photo and video when access was already granted. */
+    if (hasNativeMedia()) {
+      State.media.access = readDeviceAccess();
+      if (State.media.access !== 'none') {
+        loadDeviceMedia({ silent: true }).catch(function () {});
+      }
+    }
     registerServiceWorker();
     setInterval(function () { purgeExpiredTrash().catch(function () {}); }, 3600000);
   }
@@ -3746,6 +4228,30 @@
     if (State.sheet || State.viewer || State.search.active || State.selection) { handleEscape(); return true; }
     if (State.route.name !== 'tabs') { goBackRoute(); return true; }
     return false;
+  };
+
+  /* Called by the Android wrapper when the app resumes (e.g. back from system settings or permission dialog). */
+  window.__galleryMediaResume = function () {
+    if (!State.ready || !hasNativeMedia()) return;
+    if (mediaResumeTimer) clearTimeout(mediaResumeTimer);
+    mediaResumeTimer = setTimeout(function () {
+      mediaResumeTimer = null;
+      if (!State.ready || !hasNativeMedia()) return;
+      var access = readDeviceAccess();
+      if (access === 'none') {
+        if (State.media.access !== 'none' || State.device.length) {
+          State.media.access = 'none';
+          State.media.loaded = false;
+          State.media.count = 0;
+          State.device = [];
+          rebuildIndex();
+          renderAll(true);
+        }
+        return;
+      }
+      State.media.access = access;
+      loadDeviceMedia({ silent: true }).catch(function () {});
+    }, 400);
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

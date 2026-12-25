@@ -1146,18 +1146,27 @@ button.s-row.row-trash:active {
   height: 18px;
   border-radius: 50%;
   background: var(--switch-off-thumb);
-  transform: translateY(-50%);
-  transition: left 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.18s ease, height 0.18s ease, background 0.18s ease;
+  transform: translate3d(0, -50%, 0) scale(1);
+  will-change: transform;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), width 0.2s ease, height 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 .switch.on {
   background: #0288d1;
   box-shadow: none;
 }
 .switch.on .switch-thumb {
-  left: 22px;
+  transform: translate3d(17px, -50%, 0) scale(1);
   width: 19px;
   height: 19px;
   background: var(--switch-on-thumb);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.switch:active .switch-thumb {
+  width: 22px;
+}
+.switch.on:active .switch-thumb {
+  transform: translate3d(15px, -50%, 0) scale(1);
+  width: 22px;
 }
 
 .color-dot {
@@ -3426,3 +3435,152 @@ button.s-row:active {
 .media-grid,
 .media-list { transition: opacity 0.2s ease, transform 0.22s ease; }
 .editor-sheet { transition: transform 0.3s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.22s ease, max-height 0.24s ease; }
+
+/* --------------------------------------------------------------------------
+   Trash album card — appears only while Trash has items
+   -------------------------------------------------------------------------- */
+.trash-card .album-cover {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 140, 0.14);
+}
+.trash-cover {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.16), var(--surface-2) 70%) !important;
+}
+.trash-card {
+  animation: albumCardIn 0.34s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.trash-card .tile-fallback {
+  opacity: 0.95;
+  font-size: 44px;
+  color: var(--accent-bright);
+  transition: transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
+}
+.trash-card:active .tile-fallback {
+  transform: scale(0.88) rotate(-7deg);
+}
+.trash-card .album-name {
+  transition: color 0.18s ease, transform 0.18s ease;
+}
+.trash-card:active .album-name {
+  color: var(--accent-bright);
+}
+
+/* --------------------------------------------------------------------------
+   Editor — one adjustment slider at a time
+   -------------------------------------------------------------------------- */
+.ed-adjust {
+  display: block;
+  margin-bottom: 8px;
+}
+.ed-adjust-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  transition: opacity 0.2s ease, transform 0.22s ease;
+}
+.ed-adjust-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 62px;
+  padding: 7px 2px 6px;
+  border-radius: 12px;
+  background: rgba(127, 127, 140, 0.14);
+  color: var(--text);
+  line-height: 1.2;
+  text-align: center;
+  touch-action: manipulation;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.22s ease;
+}
+.ed-adjust-btn:active {
+  transform: scale(0.93);
+}
+.ed-adjust-ico {
+  font-size: 21px;
+  line-height: 22px;
+  color: var(--ad-col, var(--accent-bright));
+  transition: transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.2s ease;
+}
+.ed-adjust-btn:active .ed-adjust-ico {
+  transform: scale(0.86);
+}
+.ed-adjust-name {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 0.18s ease;
+}
+.ed-adjust-val {
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  transition: color 0.18s ease, transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.ed-adjust-btn.changed .ed-adjust-val {
+  color: var(--accent-bright);
+}
+.ed-adjust-btn.active {
+  background: rgba(var(--accent-rgb), 0.16);
+  box-shadow: inset 0 0 0 1.5px var(--accent-bright), 0 3px 12px rgba(var(--accent-rgb), 0.18);
+}
+.ed-adjust-btn.active .ed-adjust-ico {
+  transform: scale(1.14) translateY(-1px);
+}
+.ed-adjust-btn.active .ed-adjust-val {
+  color: var(--accent-bright);
+  transform: scale(1.06);
+}
+.ed-adjust-panel {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease;
+}
+.ed-adjust-panel.open {
+  max-height: 96px;
+  opacity: 1;
+}
+.ed-adjust-inner {
+  padding-top: 8px;
+}
+@keyframes edSliderIn {
+  from { opacity: 0; transform: translateY(-9px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.ed-adjust-panel .ed-slider-row {
+  grid-template-columns: 78px minmax(0, 1fr) 48px;
+  margin: 0;
+  padding: 0 2px;
+  animation: none;
+  animation-delay: 0s;
+}
+.ed-adjust-panel.open .ed-slider-row,
+.ed-adjust-panel .ed-slider-row.swap-in {
+  animation: edSliderIn 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.ed-adjust-hint {
+  margin: 1px 2px 0;
+  text-align: center;
+  font-size: 10.5px;
+  line-height: 15px;
+  color: var(--text-3);
+  letter-spacing: 0.2px;
+  transition: opacity 0.2s ease, color 0.2s ease;
+}
+
+/* Access banner (limited device access) */
+.access-banner { animation: softPop 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both; transition: opacity 0.2s ease, transform 0.22s ease; }
+.access-banner-btn { transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.16s ease, box-shadow 0.2s ease; }
+.access-banner-btn:active { transform: scale(0.92); }
+@keyframes albumCardIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}

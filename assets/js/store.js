@@ -335,6 +335,27 @@
       var tx = db.transaction('roots', 'readwrite');
       tx.objectStore('roots').delete(id);
       await txDone(tx);
+    },
+
+    /** Small key-value store for device-media preferences (e.g. device favorites). */
+    async getKV(key) {
+      var db = await openDB();
+      if (!db) return null;
+      try {
+        var tx = db.transaction('kv', 'readonly');
+        var rec = await requestResult(tx.objectStore('kv').get(key));
+        return rec ? rec.value : null;
+      } catch (err) {
+        return null;
+      }
+    },
+
+    async setKV(key, value) {
+      var db = await openDB();
+      if (!db) return;
+      var tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put({ key: key, value: value });
+      await txDone(tx);
     }
   };
 
