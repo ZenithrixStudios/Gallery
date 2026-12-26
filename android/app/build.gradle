@@ -14,10 +14,31 @@ android {
         versionName '1.2.5'
     }
 
+    signingConfigs {
+        // Release signing is provided through CI secrets only. When the env vars
+        // are missing the release build is left unsigned; we never fall back to
+        // the debug key, because a debug-signed APK cannot install over a
+        // release-signed one (and vice versa).
+        release {
+            def storeFilePath = System.env.ANDROID_KEYSTORE_FILE
+            if (storeFilePath) {
+                storeFile file(storeFilePath)
+                storePassword System.env.ANDROID_KEYSTORE_PASSWORD
+                keyAlias System.env.ANDROID_KEY_ALIAS
+                keyPassword System.env.ANDROID_KEY_PASSWORD ?: System.env.ANDROID_KEYSTORE_PASSWORD
+                def ext = storeFilePath.substring(storeFilePath.lastIndexOf('.'))
+                storeType = (ext == '.jks') ? 'JKS' : 'PKCS12'
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            def signed = System.env.ANDROID_KEYSTORE_FILE && System.env.ANDROID_KEYSTORE_PASSWORD
+            if (signed) {
+                signingConfig signingConfigs.release
+            }
         }
         debug {
             minifyEnabled false

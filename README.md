@@ -25,7 +25,42 @@ The `android/` directory wraps the web app in a minimal WebView shell (no networ
 - Download the latest APK from the [Releases](../../releases/latest) page.
 - Android 7.0+ (API 24) required. Because the APK is self-signed, allow "Install unknown apps" for your browser/file manager when installing.
 
-## Web version
+## Release signing
+
+Release APKs are signed with a single release keystore so that new builds install
+over older ones on the same device without uninstalling. A debug-signed APK cannot
+replace a release-signed one (and vice versa), which is why `signingConfigs.debug`
+is no longer used for release builds.
+
+### GitHub Secrets
+
+Add these in **Settings > Secrets and variables > Actions** for this repository:
+
+- `ANDROID_KEYSTORE_BASE64` — base64-encoded release keystore file
+- `ANDROID_KEYSTORE_PASSWORD` — keystore store password
+- `ANDROID_KEY_ALIAS` — key alias (set to `gallery`)
+- `ANDROID_KEY_PASSWORD` — key password (optional; defaults to the store password)
+
+### Generating the keystore
+
+Generate it once and back it up somewhere safe. You cannot sign future updates
+without this exact keystore and its passwords — losing it means users must
+uninstall the old app before installing a new build.
+
+```bash
+keytool -genkeypair \
+  -alias gallery \
+  -keyalg RSA \
+  -keysize 2048 \
+  -validity 10000 \
+  -keystore gallery-release.jks \
+  -dname "CN=Gallery, O=Zenithrix Studios, C=US"
+```
+
+The keystore, its passwords, and the base64 secret must **never** be committed to
+the repository or added to the workflow file.
+
+### Web version
 
 Serve the repository root with any static file server, for example:
 

@@ -22,6 +22,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Decode release keystore
+        id: decode-keystore
+        run: |
+          B64="${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
+          if [ -z "$B64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is empty. Add it in Settings > Secrets and variables > Actions so CI can sign release builds."
+            exit 1
+          fi
+          printf '%s' "$B64" | base64 -d > "$RUNNER_TEMP/gallery-release.p12"
+          chmod 600 "$RUNNER_TEMP/gallery-release.p12"
+          echo "keystore_file=$RUNNER_TEMP/gallery-release.p12" >> "$GITHUB_OUTPUT"
+
       - name: Install Android platform and build tools
         run: |
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -42,7 +54,30 @@ jobs:
 
       - name: Build release APK
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ steps.decode-keystore.outputs.keystore_file }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon assembleRelease
+
+      - name: Verify release APK signature
+        id: verify-signature
+        run: |
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          if [ ! -f "$APK" ]; then
+            echo "::error::No release APK found to verify"
+            exit 1
+          fi
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | head -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android build-tools"
+            exit 1
+          fi
+          echo "apksigner=$APKSIGNER"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          "$APKSIGNER" verify --print-certs "$APK"
 
       - name: Prepare artifact
         run: |
@@ -51,6 +86,10 @@ jobs:
           cp "$APK" "dist/Gallery-${GITHUB_REF_NAME}.apk"
           cp "$APK" dist/Gallery.apk
           ls -la dist
+
+      - name: Delete keystore from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gallery-release.p12"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
