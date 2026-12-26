@@ -50,7 +50,8 @@ jobs:
         run: |
           APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
           mkdir -p dist
-          cp "$APK" "dist/Gallery-${GITHUB_REF_NAME}.apk"
+          REF="${GITHUB_REF_NAME//\//-}"
+          cp "$APK" "dist/Gallery-${REF}.apk"
           cp "$APK" dist/Gallery.apk
           ls -la dist
 
