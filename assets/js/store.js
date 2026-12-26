@@ -29,7 +29,6 @@
     initialScreen: 'albums',      // albums | photos | videos | settings
     columnCount: 4,               // grid columns: 2 | 3 | 4 | 5
     maxBrightness: false,
-    highestQuality: false,
     slideshowInterval: 3,         // seconds
     slideshowTransition: 'natural', // natural | fade | slide | zoom | none
     slideshowRandom: false,
@@ -57,6 +56,7 @@
         items: new Map(),
         thumbs: new Map(),
         roots: new Map(),
+        kv: new Map(),
         settings: null
       };
     }
@@ -145,9 +145,13 @@
     if (['all', 'one', 'off'].indexOf(out.videoLoop) === -1) out.videoLoop = 'all';
     if (typeof out.themeColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(out.themeColor)) out.themeColor = DEFAULT_SETTINGS.themeColor;
     out.showFilename = !!out.showFilename;
+    delete out.highestQuality;
     if ([5, 10, 15, 30, 60].indexOf(Number(out.fastForwardSeconds)) === -1) out.fastForwardSeconds = 10;
     else out.fastForwardSeconds = Number(out.fastForwardSeconds);
-    if ([10, 30, 60].indexOf(Number(out.trashRetentionDays)) === -1) out.trashRetentionDays = Number(out.trashRetentionDays) === 1 || Number(out.trashRetentionDays) === 3 || Number(out.trashRetentionDays) === 7 ? Number(out.trashRetentionDays) : 60;
+    if ([10, 30, 60].indexOf(Number(out.trashRetentionDays)) === -1) out.trashRetentionDays = 60;
+    else out.trashRetentionDays = Number(out.trashRetentionDays);
+    if ([3, 5, 10, 14, 20, 30, 60].indexOf(Number(out.slideshowInterval)) === -1) out.slideshowInterval = 3;
+    else out.slideshowInterval = Number(out.slideshowInterval);
     return out;
   }
 
@@ -165,8 +169,9 @@
       await openDB();
     },
 
-    isMemoryOnly() {
-      return !dbPromise;
+    async isMemoryOnly() {
+      var db = await openDB();
+      return !db;
     },
 
     async loadSettings() {
@@ -340,7 +345,7 @@
     /** Small key-value store for device-media preferences (e.g. device favorites). */
     async getKV(key) {
       var db = await openDB();
-      if (!db) return null;
+      if (!db) { var mem = useMemory(); return mem.kv.has(key) ? mem.kv.get(key) : null; }
       try {
         var tx = db.transaction('kv', 'readonly');
         var rec = await requestResult(tx.objectStore('kv').get(key));
@@ -352,7 +357,7 @@
 
     async setKV(key, value) {
       var db = await openDB();
-      if (!db) return;
+      if (!db) { useMemory().kv.set(key, value); return; }
       var tx = db.transaction('kv', 'readwrite');
       tx.objectStore('kv').put({ key: key, value: value });
       await txDone(tx);
