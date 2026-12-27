@@ -54,7 +54,7 @@ keytool -genkeypair \
   -keysize 2048 \
   -validity 10000 \
   -keystore gallery-release.jks \
-  -dname "CN=Gallery, O=Zenithrix Studios, C=US"
+  -dname "CN=Gallery, O=Zenithrix Studios, C=IN"
 ```
 
 The keystore, its passwords, and the base64 secret must **never** be committed to
