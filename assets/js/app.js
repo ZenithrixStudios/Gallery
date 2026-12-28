@@ -56,6 +56,13 @@
   var mainEl, headerEl, tabbarEl, viewerEl, stageEl, wrapEl, sheetRoot, progressRoot, selectionBarEl;
   var tileObserver = null;
   var urlCache = new Map();
+  var tabViewCache = new Map();
+  var currentPane = null;
+  var thumbCache = new Map();
+  var THUMB_CACHE_LIMIT = 400;
+  var loadQueue = [];
+  var loadActive = 0;
+  var LOAD_LIMIT = 4;
   var viewerToken = 0;
   var viewerShowFilename = false;
   var saveTimer = null;
@@ -144,6 +151,27 @@
     var keys = [];
     urlCache.forEach(function (u, k) { if (!prefix || k.indexOf(prefix) === 0) keys.push(k); });
     keys.forEach(revokeUrl);
+  }
+
+  function imageUrlInUse(url) {
+    var imgs = document.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) {
+      if (imgs[i].getAttribute('src') === url) return true;
+    }
+    return false;
+  }
+
+  /** Small in-memory cache of thumbnail blobs so rebuilding a view does not read IndexedDB again. */
+  function cacheThumbBlob(id, blob) {
+    if (!blob) return;
+    if (thumbCache.has(id)) thumbCache.delete(id);
+    thumbCache.set(id, blob);
+    while (thumbCache.size > THUMB_CACHE_LIMIT) {
+      var oldest = thumbCache.keys().next().value;
+      thumbCache.delete(oldest);
+      var url = urlCache.get('t:' + oldest);
+      if (url && !imageUrlInUse(url)) revokeUrl('t:' + oldest);
+    }
   }
 
   /* ------------------------------------------------------------------ */
@@ -715,20 +743,48 @@
 
   function hydrateTiles(root) {
     if (tileObserver) { tileObserver.disconnect(); tileObserver = null; }
-    var targets = $$('[data-media-id]', root);
+    if (loadQueue.length) {
+      loadQueue.forEach(function (el) { el.dataset.queued = ''; });
+      loadQueue = [];
+    }
+    var targets = $$('[data-media-id]', root).filter(function (el) {
+      el.dataset.queued = '';
+      return el.dataset.loaded !== '1' && el.dataset.loading !== '1';
+    });
     if (!targets.length) return;
     if (!('IntersectionObserver' in window)) {
-      targets.forEach(loadMediaInto);
+      targets.forEach(queueTileLoad);
       return;
     }
     tileObserver = new IntersectionObserver(function (entries) {
       entries.forEach(function (en) {
         if (!en.isIntersecting) return;
         tileObserver.unobserve(en.target);
-        loadMediaInto(en.target);
+        queueTileLoad(en.target);
       });
-    }, { root: mainEl, rootMargin: '250px 0px' });
+    }, { root: mainEl, rootMargin: '100px 0px' });
     targets.forEach(function (el) { tileObserver.observe(el); });
+  }
+
+  function queueTileLoad(el) {
+    if (el.dataset.loading === '1' || el.dataset.loaded === '1' || el.dataset.queued === '1') return;
+    if (!el.isConnected || el.offsetParent === null) return;
+    el.dataset.queued = '1';
+    loadQueue.push(el);
+    pumpLoadQueue();
+  }
+
+  function pumpLoadQueue() {
+    while (loadActive < LOAD_LIMIT && loadQueue.length) {
+      var el = loadQueue.shift();
+      el.dataset.queued = '';
+      if (!el.isConnected || el.offsetParent === null) continue;
+      loadActive++;
+      Promise.resolve(loadMediaInto(el)).catch(function () {}).then(function () {
+        loadActive--;
+        pumpLoadQueue();
+      });
+    }
   }
 
   function appendImage(host, src) {
@@ -745,6 +801,7 @@
     img.onerror = function () {
       img.remove();
       host.classList.add('is-broken');
+      host.dataset.loaded = '1';
       host.dataset.loading = '';
     };
     img.src = src;
@@ -756,21 +813,27 @@
     var id = el.dataset.mediaId;
     if (!id) return;
     var item = State.byId.get(id);
-    if (!item) { el.classList.add('is-broken'); return; }
+    if (!item) { el.classList.add('is-broken'); el.dataset.loaded = '1'; return; }
     el.dataset.loading = '1';
     try {
       if (isDeviceItem(item)) {
         appendImage(el, deviceSrc(item, 'thumb'));
         return;
       }
-      if (!item.blob) { el.classList.add('is-broken'); el.dataset.loading = ''; return; }
-      var thumb = await Store.getThumb(id).catch(function () { return null; });
-      var thumbUrl = thumb && thumb.blob ? urlFor('t:' + id, thumb.blob) : null;
+      if (!item.blob) { el.classList.add('is-broken'); el.dataset.loaded = '1'; el.dataset.loading = ''; return; }
+      var thumbBlob = thumbCache.get(id);
+      if (thumbBlob === undefined) {
+        var thumb = await Store.getThumb(id).catch(function () { return null; });
+        thumbBlob = thumb && thumb.blob ? thumb.blob : null;
+        if (thumbBlob) cacheThumbBlob(id, thumbBlob);
+      }
+      var thumbUrl = thumbBlob ? urlFor('t:' + id, thumbBlob) : null;
       if (!thumbUrl && item.kind === 'image') {
         if (State.settings.cachePreviews) {
           var made = await Media.createSquareThumb(item.blob);
           if (made) {
             Store.putThumb(id, made).catch(function () {});
+            cacheThumbBlob(id, made);
             thumbUrl = urlFor('t:' + id, made);
           }
         }
@@ -782,6 +845,7 @@
           var vt = await captureVideoThumb(item.blob);
           if (vt) {
             Store.putThumb(id, vt).catch(function () {});
+            cacheThumbBlob(id, vt);
             appendImage(el, urlFor('t:' + id, vt));
             return;
           }
@@ -804,6 +868,7 @@
         vid.addEventListener('error', function () {
           vid.remove();
           el.classList.add('is-broken');
+          el.dataset.loaded = '1';
           el.dataset.loading = '';
         }, { once: true });
         vid.src = urlFor('f:' + id, item.blob);
@@ -811,9 +876,11 @@
         return;
       }
       el.classList.add('is-broken');
+      el.dataset.loaded = '1';
       el.dataset.loading = '';
     } catch (err) {
       el.classList.add('is-broken');
+      el.dataset.loaded = '1';
       el.dataset.loading = '';
     }
   }
@@ -1281,7 +1348,7 @@
         { duration: 290, easing: 'cubic-bezier(0.22, 0.8, 0.24, 1)' }
       );
     } catch (e) {}
-    var nodes = $$('.tile, .album-card, .list-row, .trash-note, .empty-state', mainEl).slice(0, 24);
+    var nodes = $$('.tile, .album-card, .list-row, .trash-note, .empty-state', currentPane || mainEl).slice(0, 24);
     nodes.forEach(function (el, i) {
       if (!el.animate) return;
       try {
@@ -1301,20 +1368,71 @@
     return 'tabs:' + route.tab;
   }
 
+  function invalidateTabCache(keepPane) {
+    tabViewCache.forEach(function (pane) {
+      if (pane !== keepPane) pane.remove();
+    });
+    tabViewCache.clear();
+    if (keepPane) keepPane.__cacheKey = '';
+  }
+
+  function createPane(html) {
+    var pane = document.createElement('div');
+    pane.className = 'view-pane';
+    pane.innerHTML = html;
+    return pane;
+  }
+
+  function cacheTabPane(key, pane) {
+    pane.__cacheKey = key;
+    tabViewCache.delete(key);
+    tabViewCache.set(key, pane);
+    while (tabViewCache.size > 5) {
+      var evictKey = null;
+      tabViewCache.forEach(function (p, k) {
+        if (evictKey === null && p !== currentPane && p !== pane) evictKey = k;
+      });
+      if (evictKey === null) break;
+      tabViewCache.get(evictKey).remove();
+      tabViewCache.delete(evictKey);
+    }
+  }
+
+  function showPane(pane) {
+    if (currentPane && currentPane !== pane) {
+      currentPane.hidden = true;
+      if (!currentPane.__cacheKey) currentPane.remove();
+    }
+    if (!pane.parentNode) mainEl.appendChild(pane);
+    pane.hidden = false;
+    currentPane = pane;
+  }
+
   function renderMain(keepScroll) {
     var prevTop = mainEl.scrollTop;
     var route = State.route;
-    var html;
-    if (route.name === 'album') html = renderAlbumView(route.album);
-    else if (route.name === 'favorites') html = renderFavoritesView();
-    else if (route.name === 'trash') html = renderTrashView();
-    else if (route.tab === 'settings') html = renderSettings();
-    else if (route.tab === 'albums') html = renderAlbumsView();
-    else html = renderMediaView(route.tab);
-    mainEl.innerHTML = html;
-    mainEl.scrollTop = keepScroll ? prevTop : 0;
-    hydrateTiles(mainEl);
     var key = viewKeyFor(route);
+    var cacheable = route.name === 'tabs';
+    if (keepScroll) invalidateTabCache(currentPane);
+    var pane = cacheable ? tabViewCache.get(key) : null;
+    if (pane) {
+      /* Reuse the tab view built earlier: show it again instead of building it from zero. */
+      tabViewCache.delete(key);
+      tabViewCache.set(key, pane);
+    } else {
+      var html;
+      if (route.name === 'album') html = renderAlbumView(route.album);
+      else if (route.name === 'favorites') html = renderFavoritesView();
+      else if (route.name === 'trash') html = renderTrashView();
+      else if (route.tab === 'settings') html = renderSettings();
+      else if (route.tab === 'albums') html = renderAlbumsView();
+      else html = renderMediaView(route.tab);
+      pane = createPane(html);
+      if (cacheable) cacheTabPane(key, pane);
+    }
+    showPane(pane);
+    mainEl.scrollTop = keepScroll ? prevTop : 0;
+    hydrateTiles(pane);
     if (State.ready && key !== lastViewKey) {
       animateViewIn(lastViewKind, route.name === 'tabs' ? 'tabs' : route.name, lastViewKey, key);
     }
@@ -1525,6 +1643,7 @@
     hideProgress();
     State.byId = new Map();
     State.items.forEach(function (it) { State.byId.set(it.id, it); });
+    invalidateTabCache(currentPane);
     renderAll(false);
     if (State.viewer) { /* viewer stays as-is */ }
 
@@ -1769,6 +1888,7 @@
     ids.forEach(function (id) {
       revokeUrl('f:' + id);
       revokeUrl('t:' + id);
+      thumbCache.delete(id);
       State.byId.delete(id);
     });
     var set = new Set(ids);
@@ -2005,6 +2125,7 @@
           State.lastTabsTab = 'albums';
           State.route = { name: 'tabs', tab: 'albums' };
           history.replaceState({ route: State.route }, '');
+          invalidateTabCache(currentPane);
           renderAll(false);
           toast('Album hidden');
         } else {
@@ -2121,6 +2242,7 @@
           if (nm && typeof nm.clearThumbCache === 'function') { nm.clearThumbCache(); clearedNative = true; }
         } catch (e) {}
         if (stats.count) {
+          thumbCache.clear();
           revokeAllUrls('t:');
           await Store.clearThumbs();
           State.cache = { count: 0, size: 0 };

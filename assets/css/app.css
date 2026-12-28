@@ -345,6 +345,9 @@ video {
   padding-bottom: calc(var(--tabbar-h) + 10px + env(safe-area-inset-bottom, 0px));
   position: relative;
 }
+.view-pane {
+  display: contents;
+}
 
 body.no-tabbar .main {
   padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
@@ -596,6 +599,9 @@ body.selection-mode .main {
    -------------------------------------------------------------------------- */
 .date-group {
   margin-top: 5px;
+  content-visibility: auto;
+  contain-intrinsic-size: 240px;
+  contain-intrinsic-size: auto 240px;
 }
 .date-group:first-child {
   margin-top: 2px;
