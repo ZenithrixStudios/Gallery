@@ -866,6 +866,147 @@ body.selection-mode .main {
 }
 
 /* --------------------------------------------------------------------------
+   Hidden folders — locked section below all albums
+   -------------------------------------------------------------------------- */
+.hidden-section {
+  margin: 24px 9px 12px;
+  padding-top: 18px;
+  border-top: 1px solid var(--divider);
+}
+.hidden-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 2px 12px;
+}
+.hidden-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--text-2);
+  transition: color 0.2s ease;
+}
+.hidden-head-title .mi {
+  font-size: 18px;
+}
+.hidden-lock-card {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 14px;
+  border-radius: 14px;
+  text-align: left;
+  color: var(--text);
+  background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.13), var(--surface) 72%);
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 140, 0.14);
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease, box-shadow 0.2s ease;
+}
+.hidden-lock-card:active {
+  transform: scale(0.975);
+  background: linear-gradient(145deg, rgba(var(--accent-rgb), 0.2), var(--surface-2) 72%);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.34);
+}
+.hidden-lock-icon {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent-bright);
+}
+.hidden-lock-icon .mi {
+  font-size: 24px;
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.hidden-lock-card:active .hidden-lock-icon .mi {
+  transform: scale(0.86) translateX(2px);
+}
+.hidden-lock-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.hidden-lock-title {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  transition: color 0.18s ease, transform 0.18s ease;
+}
+.hidden-lock-card:active .hidden-lock-title {
+  color: var(--accent-bright);
+  transform: translateX(1px);
+}
+.hidden-lock-desc {
+  font-size: 12.5px;
+  line-height: 17px;
+  color: var(--text-2);
+}
+.hidden-relock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.18s ease, color 0.18s ease;
+}
+.hidden-relock .mi {
+  font-size: 16px;
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.hidden-relock:active {
+  transform: scale(0.93);
+  background: var(--surface-3);
+  color: var(--text);
+}
+.hidden-relock:active .mi {
+  transform: scale(0.86) rotate(-8deg);
+}
+.hidden-grid {
+  margin: 0;
+  padding: 0;
+  animation: hiddenReveal 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.hidden-album-card .album-cover {
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 140, 0.12);
+}
+.hidden-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #ffffff;
+  pointer-events: none;
+}
+.hidden-badge .mi {
+  font-size: 15px;
+  line-height: 15px;
+}
+@keyframes hiddenReveal {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* --------------------------------------------------------------------------
    Album detail
    -------------------------------------------------------------------------- */
 .album-content {
@@ -2287,24 +2428,6 @@ body.viewer-open .toast-root {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-}
-
-/* Drag & drop hint */
-body.is-dragging::after {
-  content: 'Drop photos and videos to add';
-  position: fixed;
-  inset: 10px;
-  z-index: 700;
-  display: grid;
-  place-items: center;
-  border: 2px dashed var(--accent-bright);
-  border-radius: 18px;
-  background: rgba(18, 18, 18, 0.82);
-  color: #ffffff;
-  font-family: 'Gallery Sans', Roboto, system-ui, sans-serif;
-  font-size: 15px;
-  font-weight: 600;
-  pointer-events: none;
 }
 
 /* Dense album grid: media grid starts right under the sub header */

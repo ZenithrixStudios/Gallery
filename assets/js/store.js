@@ -23,6 +23,8 @@
     trashEnabled: true,
     trashRetentionDays: 60,
     excludeFolders: [],
+    hiddenAlbums: [],
+    shownAlbums: [],
     rememberProgress: true,
     videoLoop: 'all',             // all | one | off
     defaultSort: 'newest',        // newest | oldest | name_asc | name_desc | largest
@@ -134,6 +136,8 @@
     var out = Object.assign(cloneDefaults(), settings || {});
     if (!Array.isArray(out.pinnedAlbums)) out.pinnedAlbums = [];
     if (!Array.isArray(out.excludeFolders)) out.excludeFolders = [];
+    if (!Array.isArray(out.hiddenAlbums)) out.hiddenAlbums = [];
+    if (!Array.isArray(out.shownAlbums)) out.shownAlbums = [];
     if (!out.albumCovers || typeof out.albumCovers !== 'object' || Array.isArray(out.albumCovers)) out.albumCovers = {};
     if (!out.videoProgress || typeof out.videoProgress !== 'object') out.videoProgress = {};
     // Guard against old or invalid values

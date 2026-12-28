@@ -124,7 +124,7 @@
 
   /**
    * Builds a small, square, center-cropped preview for the grid / album cover.
-   * Returns a Blob or null when the browser cannot decode the image.
+   * Returns a Blob or null when the device cannot decode the image.
    */
   async function createSquareThumb(blob, max) {
     max = max || 480;
@@ -159,7 +159,7 @@
     }
   }
 
-  function isImageSupportedByBrowser(mime) {
+  function isImageSupported(mime) {
     mime = String(mime || '').toLowerCase();
     return !(mime.indexOf('heic') !== -1 || mime.indexOf('heif') !== -1);
   }
@@ -173,6 +173,6 @@
     formatBytes: formatBytes,
     formatCacheSize: formatCacheSize,
     createSquareThumb: createSquareThumb,
-    isImageSupportedByBrowser: isImageSupportedByBrowser
+    isImageSupported: isImageSupported
   };
 })(window);

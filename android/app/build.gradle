@@ -10,8 +10,8 @@ android {
         applicationId 'com.gallery.app'
         minSdk 24
         targetSdk 35
-        versionCode 1002006
-        versionName '1.2.6'
+        versionCode 1002007
+        versionName '1.2.7'
     }
 
     signingConfigs {
@@ -56,11 +56,11 @@ dependencies {
     implementation 'androidx.core:core:1.13.1'
 }
 
-// Copies the static web app into the APK's assets/www folder before every build.
+// Copies the app UI assets into the APK's assets/www folder before every build.
 def webAssetsDir = file('src/main/assets/www')
 tasks.register('syncWebAssets', Sync) {
     from(rootProject.projectDir.parentFile) {
-        include 'index.html', 'sw.js', 'manifest.webmanifest', 'assets/**'
+        include 'index.html', 'assets/**'
     }
     into webAssetsDir
 }

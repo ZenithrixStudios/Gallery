@@ -393,7 +393,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        /* Lets the web app refresh device media after returning from system settings or a permission dialog. */
+        /* Lets the app refresh device media after returning from system settings or a permission dialog. */
         if (webView != null) {
             webView.post(new Runnable() {
                 @Override
@@ -490,7 +490,12 @@ public class MainActivity extends Activity {
         colList.add("date_added");
         colList.add("width");
         colList.add("height");
-        if (modern) colList.add("bucket_display_name"); else colList.add("_data");
+        if (modern) {
+            colList.add("bucket_display_name");
+            colList.add("relative_path");
+        } else {
+            colList.add("_data");
+        }
         if (!images) colList.add("duration");
         Cursor c = null;
         try {
@@ -505,6 +510,7 @@ public class MainActivity extends Activity {
             int iWidth = c.getColumnIndex("width");
             int iHeight = c.getColumnIndex("height");
             int iBucket = c.getColumnIndex(modern ? "bucket_display_name" : "_data");
+            int iPath = modern ? c.getColumnIndex("relative_path") : iBucket;
             int iDur = images ? -1 : c.getColumnIndex("duration");
             while (c.moveToNext()) {
                 try {
@@ -517,6 +523,7 @@ public class MainActivity extends Activity {
                     long size = iSize >= 0 ? c.getLong(iSize) : 0;
                     long mod = iMod >= 0 ? c.getLong(iMod) : 0;
                     long add = iAdd >= 0 ? c.getLong(iAdd) : 0;
+                    String path = iPath >= 0 ? c.getString(iPath) : null;
                     String album = null;
                     if (iBucket >= 0) {
                         String raw = c.getString(iBucket);
@@ -541,6 +548,7 @@ public class MainActivity extends Activity {
                     o.put("date", (mod > 0 ? mod : add) * 1000L);
                     o.put("added", add * 1000L);
                     o.put("album", album);
+                    o.put("path", path == null ? "" : path);
                     o.put("width", w);
                     o.put("height", h);
                     o.put("duration", dur);

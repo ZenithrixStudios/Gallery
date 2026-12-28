@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var APP_VERSION = '1.2.6';
+  var APP_VERSION = '1.2.7';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -49,6 +49,7 @@
     sheet: null,
     cache: { count: 0, size: 0 },
     cancelImport: false,
+    hiddenRevealed: false,
     ready: false
   };
 
@@ -205,6 +206,9 @@
     var name = String(row.name || '').trim() || ((kind === 'video' ? 'video_' : 'IMG_') + mid + (kind === 'video' ? '.mp4' : '.jpg'));
     var date = Number(row.date) || Number(row.added) || 0;
     var added = Number(row.added) || date;
+    var deviceDir = String(row.path || '').replace(/\\/g, '/');
+    if (deviceDir && deviceDir.charAt(deviceDir.length - 1) !== '/') deviceDir += '/';
+    var relPath = deviceDir ? deviceDir + name : ('/' + album + '/' + name);
     return {
       id: id,
       mediaId: mid,
@@ -223,7 +227,7 @@
       width: Number(row.width) || 0,
       height: Number(row.height) || 0,
       duration: Number(row.duration) || 0,
-      relPath: '/' + album + '/' + name
+      relPath: relPath
     };
   }
 
@@ -359,7 +363,7 @@
   async function requestMediaAccessFlow() {
     var nm = nativeMedia();
     if (!nm) {
-      toast('Browser mode: choose your photo folder to show all photos and videos', null, null, 2400);
+      toast('Choose your photo folder to show all photos and videos', null, null, 2400);
       chooseFolder();
       return;
     }
@@ -426,6 +430,116 @@
     return State.items.filter(function (i) { return !!i.trashedAt; });
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Hidden / project folders                                            */
+  /* ------------------------------------------------------------------ */
+  var HIDDEN_ALBUM_EXACT = /^(?:res|raw|layout|values|xml|anim|animator|color|colors|menu|menus|font|fonts|interpolator|navigation|transition|transitions|plurals?|arrays?|attrs?|styles?|dimens|strings?|themes?|assets?|addons?|textures?|sprites?|tilesets?|atlases?|atlas|sounds?|sfx|shaders?|scenes?|prefabs?|scripts?|src|lib|libs|vendor|node_modules|bower_components|build|dist|out|target|static|public|components?|icons?|iconsets?|brushes|buttons?|drawables?|mipmaps?|thumbnails?|cache|caches|temp|tmp|generated)$/i;
+  var HIDDEN_ALBUM_PREFIX = /^(?:mipmap|drawable|values|layout|color|anim|font|navigation|menu|raw|xml|style|attr|dimen|string|theme|plural|array|interpolator|transition)[-_]/i;
+
+  function albumNameLooksHidden(name) {
+    var n = String(name || '').trim();
+    if (!n) return false;
+    if (n.charAt(0) === '.') return true;
+    return HIDDEN_ALBUM_EXACT.test(n) || HIDDEN_ALBUM_PREFIX.test(n);
+  }
+
+  /** True when a media path sits inside a project or Android/Godot resource folder. */
+  function pathLooksHidden(relPath) {
+    var p = String(relPath || '').replace(/\\/g, '/');
+    if (!p) return false;
+    var segs = p.split('/').filter(Boolean);
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (seg.charAt(0) === '.') return true;
+      if (HIDDEN_ALBUM_EXACT.test(seg) || HIDDEN_ALBUM_PREFIX.test(seg)) return true;
+    }
+    /* Nested folders under Documents are project/working folders rather than personal albums. */
+    var docIdx = -1;
+    for (var j = 0; j < segs.length; j++) {
+      if (segs[j].toLowerCase() === 'documents') { docIdx = j; break; }
+    }
+    if (docIdx !== -1) {
+      var after = segs.slice(docIdx + 1);
+      if (after.length && /\.[a-z0-9]{2,5}$/i.test(after[after.length - 1])) after.pop();
+      if (after.length >= 2) return true;
+    }
+    return false;
+  }
+
+  function albumBuckets() {
+    var map = new Map();
+    liveItems().forEach(function (it) {
+      var key = it.album || 'Imports';
+      var b = map.get(key);
+      if (!b) { b = { name: key, items: [], pathHidden: false, latest: 0, cover: null }; map.set(key, b); }
+      b.items.push(it);
+      if ((it.date || 0) > b.latest) { b.latest = it.date || 0; b.cover = it; }
+    });
+    map.forEach(function (b) {
+      /* Only mark the whole album hidden when every item lives in a project/resource path,
+         so moving a single item into a normal album does not hide that album. */
+      b.pathHidden = b.items.length > 0 && b.items.every(function (it) { return pathLooksHidden(it.relPath); });
+    });
+    return map;
+  }
+
+  function isAlbumHidden(name, bucket) {
+    name = String(name || '');
+    var manual = (State.settings.hiddenAlbums || []).indexOf(name) !== -1;
+    if (manual) return true;
+    if ((State.settings.shownAlbums || []).indexOf(name) !== -1) return false;
+    if (albumNameLooksHidden(name)) return true;
+    /* Camera and Screenshots always stay in their pinned slots unless hidden manually. */
+    if (albumTopRank(name) < 2) return false;
+    return !!(bucket && bucket.pathHidden);
+  }
+
+  function albumIsHidden(name) {
+    var buckets = albumBuckets();
+    return isAlbumHidden(name, buckets.get(name));
+  }
+
+  function albumIsAutoHidden(name, bucket) {
+    if (albumNameLooksHidden(name)) return true;
+    if (albumTopRank(name) < 2) return false;
+    return !!(bucket && bucket.pathHidden);
+  }
+
+  /** Hides or shows an album. Showing an auto-detected folder records an override. */
+  async function setAlbumHidden(name, hide) {
+    var hidden = (State.settings.hiddenAlbums || []).filter(function (n) { return n !== name; });
+    var shown = (State.settings.shownAlbums || []).filter(function (n) { return n !== name; });
+    if (hide) {
+      hidden.push(name);
+    } else if (albumIsAutoHidden(name, albumBuckets().get(name))) {
+      shown.push(name);
+    }
+    State.settings.hiddenAlbums = hidden;
+    State.settings.shownAlbums = shown;
+    await commitSettings();
+  }
+
+  function hiddenAlbumSet(buckets) {
+    var map = buckets || albumBuckets();
+    var set = new Set();
+    map.forEach(function (b, name) { if (isAlbumHidden(name, b)) set.add(name); });
+    return set;
+  }
+
+  /** Live items that are not inside a hidden folder (Photos, Videos, Favorites, search). */
+  function visibleLiveItems() {
+    var hidden = hiddenAlbumSet();
+    var all = liveItems();
+    if (!hidden.size) return all;
+    return all.filter(function (it) { return !hidden.has(it.album || 'Imports'); });
+  }
+
+  function albumTopRank(name) {
+    if (/^camera$/i.test(name)) return 0;
+    if (/^screenshots?$/i.test(name)) return 1;
+    return 2;
+  }
+
   function sortItems(list, mode) {
     var copy = list.slice();
     copy.sort(function (a, b) {
@@ -485,26 +599,34 @@
     return String(item.name || '').toLowerCase().indexOf(q) !== -1 || String(item.album || '').toLowerCase().indexOf(q) !== -1;
   }
 
-  function getAlbums(kind) {
-    var map = new Map();
-    liveItems().forEach(function (it) {
-      if (kind && it.kind !== kind) return;
-      var key = it.album || 'Imports';
-      if (!map.has(key)) map.set(key, { name: key, items: [], cover: null, latest: 0 });
-      var al = map.get(key);
-      al.items.push(it);
-      if ((it.date || 0) > al.latest) { al.latest = it.date || 0; al.cover = it; }
-    });
+  function getAlbums(kind, opts) {
+    opts = opts || {};
+    var onlyHidden = !!opts.hidden;
+    var buckets = albumBuckets();
+    var hiddenSet = hiddenAlbumSet(buckets);
     var pins = State.settings.pinnedAlbums || [];
     var mode = State.settings.defaultSort;
-    var albums = Array.from(map.values());
     var covers = State.settings.albumCovers || {};
-    albums.forEach(function (a) {
-      var chosen = covers[a.name] ? a.items.filter(function (it) { return it.id === covers[a.name]; })[0] : null;
-      a.cover = chosen || sortItems(a.items, 'newest')[0];
-      a.count = a.items.length;
+    var albums = [];
+    buckets.forEach(function (b, name) {
+      if (onlyHidden !== hiddenSet.has(name)) return;
+      var items = kind ? b.items.filter(function (it) { return it.kind === kind; }) : b.items;
+      if (!items.length) return;
+      var latest = 0;
+      items.forEach(function (it) { if ((it.date || 0) > latest) latest = it.date || 0; });
+      var chosen = covers[name] ? items.filter(function (it) { return it.id === covers[name]; })[0] : null;
+      albums.push({
+        name: name,
+        items: items,
+        cover: chosen || sortItems(items, 'newest')[0],
+        count: items.length,
+        latest: latest,
+        hidden: hiddenSet.has(name)
+      });
     });
     albums.sort(function (a, b) {
+      var ra = albumTopRank(a.name), rb = albumTopRank(b.name);
+      if (ra !== rb) return ra - rb;
       var pa = pins.indexOf(a.name), pb = pins.indexOf(b.name);
       if (pa !== -1 || pb !== -1) {
         if (pa === -1) return 1;
@@ -529,14 +651,14 @@
       return sortItems(list, State.settings.defaultSort);
     }
     if (route.name === 'favorites') {
-      return sortItems(liveItems().filter(function (i) { return i.favorite && matchesSearch(i, q); }), State.settings.defaultSort);
+      return sortItems(visibleLiveItems().filter(function (i) { return i.favorite && matchesSearch(i, q); }), State.settings.defaultSort);
     }
     if (route.name === 'trash') {
       return trashedItems().filter(function (i) { return matchesSearch(i, q); }).sort(function (a, b) { return (b.trashedAt || 0) - (a.trashedAt || 0); });
     }
     if (route.name === 'tabs') {
-      if (route.tab === 'photos') return sortItems(liveItems().filter(function (i) { return matchesSearch(i, q); }), State.settings.defaultSort);
-      if (route.tab === 'videos') return sortItems(liveItems().filter(function (i) { return i.kind === 'video' && matchesSearch(i, q); }), State.settings.defaultSort);
+      if (route.tab === 'photos') return sortItems(visibleLiveItems().filter(function (i) { return matchesSearch(i, q); }), State.settings.defaultSort);
+      if (route.tab === 'videos') return sortItems(visibleLiveItems().filter(function (i) { return i.kind === 'video' && matchesSearch(i, q); }), State.settings.defaultSort);
     }
     return [];
   }
@@ -544,7 +666,7 @@
   function routeAllIds() {
     var route = State.route;
     if (route.name === 'tabs' && route.tab === 'albums') return [];
-    if (route.name === 'tabs' && route.tab === 'photos') return liveItems().filter(function (i) { return matchesSearch(i, searchQuery()); }).map(function (i) { return i.id; });
+    if (route.name === 'tabs' && route.tab === 'photos') return visibleLiveItems().filter(function (i) { return matchesSearch(i, searchQuery()); }).map(function (i) { return i.id; });
     return currentVisibleItems().map(function (i) { return i.id; });
   }
 
@@ -914,7 +1036,7 @@
 
   function renderMediaView(tab) {
     var banner = mediaAccessBannerHtml();
-    var all = liveItems();
+    var all = visibleLiveItems();
     if (tab === 'videos') all = all.filter(function (i) { return i.kind === 'video'; });
     if (!all.length) return banner + emptyStateHtml(tab === 'videos' ? 'videos' : 'photos');
     var q = searchQuery();
@@ -930,9 +1052,22 @@
     }).join('');
   }
 
-  function albumCardsView(albums, videoOnly) {
+  function albumCardHtml(album, videoOnly) {
     var pins = State.settings.pinnedAlbums || [];
-    var favs = videoOnly ? [] : liveItems().filter(function (i) { return i.favorite; });
+    var pinned = !videoOnly && pins.indexOf(album.name) !== -1;
+    var cover = album.cover;
+    return '<button class="album-card' + (album.hidden ? ' hidden-album-card' : '') + '" type="button" data-action="open-album" data-album="' + esc(album.name) + '" data-longpress="1" aria-label="' + esc(album.name + ' (' + album.count + ')') + '">' +
+      '<span class="album-cover" data-media-id="' + (cover ? esc(cover.id) : '') + '">' +
+        '<span class="tile-fallback mi">' + (videoOnly ? 'smart_display' : 'photo_library') + '</span>' +
+        (album.hidden && !videoOnly ? '<span class="hidden-badge">' + mi('lock') + '</span>' : '') +
+        (pinned ? '<span class="pin-badge">' + Icons.pinGlyph() + '</span>' : '') +
+      '</span>' +
+      '<span class="album-name">' + escHtml(album.name) + ' <span class="album-count">(' + album.count + ')</span></span>' +
+      '</button>';
+  }
+
+  function albumCardsView(albums, videoOnly) {
+    var favs = videoOnly ? [] : visibleLiveItems().filter(function (i) { return i.favorite; });
     var favCard = '';
     if (favs.length) {
       var fc = sortItems(favs, 'newest')[0];
@@ -956,30 +1091,46 @@
           '</button>';
       }
     }
-    var cards = favCard + trashCard + albums.map(function (album) {
-      var pinned = !videoOnly && pins.indexOf(album.name) !== -1;
-      var cover = album.cover;
-      return '<button class="album-card" type="button" data-action="open-album" data-album="' + esc(album.name) + '" data-longpress="1" aria-label="' + esc(album.name + ' (' + album.count + ')') + '">' +
-        '<span class="album-cover" data-media-id="' + (cover ? esc(cover.id) : '') + '">' +
-          '<span class="tile-fallback mi">' + (videoOnly ? 'smart_display' : 'photo_library') + '</span>' +
-          (pinned ? '<span class="pin-badge">' + Icons.pinGlyph() + '</span>' : '') +
-        '</span>' +
-        '<span class="album-name">' + escHtml(album.name) + ' <span class="album-count">(' + album.count + ')</span></span>' +
-        '</button>';
-    }).join('');
+    var cards = albums.map(function (album) { return albumCardHtml(album, videoOnly); }).join('') + favCard + trashCard;
     return '<div class="album-view"><div class="album-grid">' + cards + '</div></div>';
+  }
+
+  function hiddenSectionHtml() {
+    if (searchQuery()) return '';
+    var hiddenAlbums = getAlbums(null, { hidden: true });
+    if (!hiddenAlbums.length) return '';
+    if (!State.hiddenRevealed) {
+      return '<section class="hidden-section" aria-label="Hidden folders">' +
+        '<div class="hidden-head"><span class="hidden-head-title">' + mi('lock') + '<span>Hidden</span></span></div>' +
+        '<button class="hidden-lock-card" type="button" data-action="reveal-hidden">' +
+          '<span class="hidden-lock-icon">' + mi('visibility') + '</span>' +
+          '<span class="hidden-lock-text">' +
+            '<span class="hidden-lock-title">Show hidden photos and videos</span>' +
+            '<span class="hidden-lock-desc">Project and private folders stay locked until you tap here</span>' +
+          '</span>' +
+        '</button>' +
+        '</section>';
+    }
+    return '<section class="hidden-section is-revealed" aria-label="Hidden folders">' +
+      '<div class="hidden-head">' +
+        '<span class="hidden-head-title">' + mi('lock_open') + '<span>Hidden</span></span>' +
+        '<button class="hidden-relock" type="button" data-action="lock-hidden">' + mi('lock') + '<span>Hide again</span></button>' +
+      '</div>' +
+      '<div class="album-grid hidden-grid">' + hiddenAlbums.map(function (a) { return albumCardHtml(a, false); }).join('') + '</div>' +
+      '</section>';
   }
 
   function renderAlbumsView() {
     var banner = mediaAccessBannerHtml();
-    var liveCount = liveItems().length;
+    var liveCount = visibleLiveItems().length;
     var trashCount = trashedItems().length;
-    if (!liveCount && !trashCount) return banner + emptyStateHtml('albums');
+    var hiddenHtml = hiddenSectionHtml();
+    if (!liveCount && !trashCount) return banner + emptyStateHtml('albums') + hiddenHtml;
     var q = searchQuery();
     var albums = getAlbums().filter(function (a) { return !q || a.name.toLowerCase().indexOf(q) !== -1; });
     var trashVisible = trashCount > 0 && (!q || 'trash'.indexOf(q) !== -1);
-    if (!albums.length && !trashVisible) return banner + noResultsHtml();
-    return banner + albumCardsView(albums, false);
+    if (!albums.length && !trashVisible) return banner + noResultsHtml() + hiddenHtml;
+    return banner + albumCardsView(albums, false) + hiddenHtml;
   }
 
   function renderAlbumView(name) {
@@ -1002,7 +1153,7 @@
   }
 
   function renderFavoritesView() {
-    var all = liveItems().filter(function (i) { return i.favorite; });
+    var all = visibleLiveItems().filter(function (i) { return i.favorite; });
     if (!all.length) {
       return '<div class="empty-state">' +
         '<div class="empty-art"><span class="mi">favorite_border</span></div>' +
@@ -1146,6 +1297,7 @@
     if (route.name === 'album') return 'album:' + route.album + ':' + State.albumLayout;
     if (route.name === 'favorites') return 'favorites:' + State.albumLayout;
     if (route.name === 'trash') return 'trash';
+    if (route.tab === 'albums') return 'tabs:albums:' + (State.hiddenRevealed ? 'revealed' : 'locked');
     return 'tabs:' + route.tab;
   }
 
@@ -1557,58 +1709,6 @@
     if (!any) toast('Saved folders need permission again. Choose the folder to re-add it.');
   }
 
-  async function handleDrop(dataTransfer) {
-    if (!dataTransfer) return;
-    var items = dataTransfer.items ? Array.prototype.slice.call(dataTransfer.items) : [];
-    var entries = [];
-    var excluded = excludedSet();
-
-    async function walkEntry(entry, relParts) {
-      if (!entry) return;
-      if (entry.isFile) {
-        var file = await new Promise(function (resolve) { entry.file(resolve, function () { resolve(null); }); });
-        if (!file || !Media.kindFromName(file.name, file.type)) return;
-        var album = relParts.length ? relParts[relParts.length - 1] : 'Imports';
-        if (excluded.has(album.toLowerCase())) return;
-        entries.push({ file: file, album: album, relPath: relParts.concat(file.name).join('/'), source: 'folder', rootId: null });
-        return;
-      }
-      if (entry.isDirectory) {
-        if (entry.name.charAt(0) === '.' || excluded.has(entry.name.toLowerCase())) return;
-        var reader = entry.createReader();
-        var all = [];
-        await new Promise(function (resolve) {
-          function readBatch() {
-            reader.readEntries(function (batch) {
-              if (!batch.length) { resolve(); return; }
-              all = all.concat(Array.prototype.slice.call(batch));
-              readBatch();
-            }, function () { resolve(); });
-          }
-          readBatch();
-        });
-        for (var i = 0; i < all.length; i++) await walkEntry(all[i], relParts.concat(entry.name));
-      }
-    }
-
-    var gotEntries = false;
-    for (var i = 0; i < items.length; i++) {
-      var it = items[i];
-      if (it.kind !== 'file') continue;
-      var entry = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
-      if (entry) { gotEntries = true; await walkEntry(entry, []); }
-    }
-    if (!gotEntries && dataTransfer.files) {
-      Array.prototype.slice.call(dataTransfer.files).forEach(function (file) {
-        if (!Media.kindFromName(file.name, file.type)) return;
-        entries.push({ file: file, album: 'Imports', relPath: file.name, source: 'import' });
-      });
-    }
-    if (!entries.length) { toast('No photos or videos found'); return; }
-    /* Drop of directories creates a virtual album grouping without persisted handles. */
-    await processFiles(entries);
-  }
-
   /* ------------------------------------------------------------------ */
   /* Trash & permanent delete                                            */
   /* ------------------------------------------------------------------ */
@@ -1855,7 +1955,7 @@
     }
     if (tab === 'photos' || tab === 'videos') body += menuBtn('select', mi('check_box_outline_blank'), 'Select', 'Choose multiple items');
     body += menuBtn('sort', mi('sort'), tab === 'albums' ? 'Sort albums' : 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort));
-    var favCount = liveItems().filter(function (i) { return i.favorite; }).length;
+    var favCount = visibleLiveItems().filter(function (i) { return i.favorite; }).length;
     if (favCount) body += menuBtn('favorites', mi('favorite'), 'Favorites', favCount + ' favorite item' + (favCount === 1 ? '' : 's'));
     body += menuBtn('choose-folder', mi('folder_open'), 'Choose folder', 'Scan a folder and its subfolders');
     body += menuBtn('pick-files', mi('add_photo_alternate'), 'Select files', 'Add photos and videos from this device');
@@ -1879,10 +1979,12 @@
     var isFav = State.route.name === 'favorites';
     var name = isFav ? 'Favorites' : State.route.album;
     var pinned = !isFav && (State.settings.pinnedAlbums || []).indexOf(name) !== -1;
+    var hidden = !isFav && albumIsHidden(name);
     var count = liveItems().filter(function (i) { return isFav ? i.favorite : i.album === name; }).length;
     var body = menuBtn('select', mi('check_box_outline_blank'), 'Select items', 'Choose multiple items to share or delete') +
       menuBtn('sort', mi('sort'), 'Sort by', 'Current: ' + sortLabel(State.settings.defaultSort));
     if (!isFav) body += menuBtn('pin', mi('keep'), pinned ? 'Unpin from top' : 'Pin to top', pinned ? 'Show with recent albums' : 'Keep this album at the top of Albums') +
+      menuBtn('visibility', mi(hidden ? 'visibility' : 'visibility_off'), hidden ? 'Show album' : 'Hide album', hidden ? 'Show this album in Albums again' : 'Move this album to the Hidden section') +
       menuBtn('delete', mi('delete_outline'), 'Delete album', 'Move all ' + count + ' item' + (count === 1 ? '' : 's') + ' to Trash', 'danger');
     openSheet({ title: name, body: body });
     State.sheet.onMenuPick = async function (val) {
@@ -1896,6 +1998,19 @@
         await commitSettings();
         renderAll();
         toast(pinned ? 'Album unpinned' : 'Album pinned to top');
+      } else if (val === 'visibility' && !isFav) {
+        await setAlbumHidden(name, !hidden);
+        if (!hidden) {
+          State.hiddenRevealed = false;
+          State.lastTabsTab = 'albums';
+          State.route = { name: 'tabs', tab: 'albums' };
+          history.replaceState({ route: State.route }, '');
+          renderAll(false);
+          toast('Album hidden');
+        } else {
+          renderAll(true);
+          toast('Album shown');
+        }
       } else if (val === 'delete' && !isFav) {
         deleteAlbumFlow(name);
       }
@@ -2040,15 +2155,14 @@
   }
 
   function openAbout() {
-    var isAndroid = !!(window.AndroidGallery && typeof window.AndroidGallery.launchShare === 'function');
     openSheet({
       title: 'App Version',
       subtitle: 'Gallery v' + APP_VERSION,
       body: '<div class="info-list">' +
         '<div class="info-row"><span class="info-label">Version</span><span class="info-value">v' + APP_VERSION + '</span></div>' +
-        '<div class="info-row"><span class="info-label">Platform</span><span class="info-value">' + (isAndroid ? 'Android app' : 'Web app') + '</span></div>' +
+        '<div class="info-row"><span class="info-label">Platform</span><span class="info-value">Android</span></div>' +
         '<div class="info-row"><span class="info-label">Storage</span><span class="info-value">On-device only</span></div>' +
-        '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + liveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
+        '<div class="info-row"><span class="info-label">Library</span><span class="info-value">' + visibleLiveItems().length + ' items · ' + getAlbums().length + ' albums</span></div>' +
         (hasNativeMedia() ? '<div class="info-row"><span class="info-label">All files access</span><span class="info-value">' + (State.media.access === 'full' ? 'Allowed' : State.media.access === 'partial' ? 'Limited' : 'Not allowed') + ' · ' + State.media.count + ' device items</span></div>' : '') +
         '</div>',
       actions: '<button class="sheet-btn filled" type="button" data-action="close-sheet">Close</button>'
@@ -2061,12 +2175,13 @@
       ['How do I add media from one folder only?', 'Open Photos or Albums and tap Choose folder or Select files. On Android this opens the system picker so you can add just the folder or files you want. You can also tap the camera button to take a photo with your device’s camera.'],
       ['What happens when I delete a device photo?', 'Photos and videos shown through All files access stay in place on your device. Deleting one opens Android’s own confirmation dialog and removes it from device storage permanently. Items you added manually are kept in Trash first (see Trash).'],
       ['Why are some files missing?', 'Gallery shows image and video formats your device can decode. Formats such as HEIC, RAW, or unusual codecs may be skipped. Duplicate files are added only once.'],
-      ['How does Trash work?', 'Deleted items you added are kept in Trash for the retention period set in Settings, then removed automatically. While Trash has at least one item, a Trash album card appears at the start of Albums so you can restore items or delete them forever. The card disappears again when Trash is empty.'],
-      ['How do I pin an album?', 'Press and hold an album in Albums, then choose Pin to top. Pinned albums stay ahead of the rest.'],
+      ['How does Trash work?', 'Deleted items you added are kept in Trash for the retention period set in Settings, then removed automatically. While Trash has at least one item, a Trash album card appears in Albums so you can restore items or delete them forever. The card disappears again when Trash is empty.'],
+      ['How do I pin an album?', 'Press and hold an album in Albums, then choose Pin to top. Pinned albums stay ahead of the rest. Camera is always shown first and Screenshots second.'],
+      ['Where are my hidden project folders?', 'Project and resource folders are grouped in the locked Hidden section below all albums. Tap Show hidden photos and videos to unlock them for this session, then press and hold any album to hide or show it. Hidden folders stay out of Photos, Videos, Favorites and search, and lock again when the app restarts.'],
       ['How do I set an album cover?', 'Open any photo in the album, open More options and choose Set as cover. The chosen photo becomes that album’s cover.'],
       ['How do I start a slideshow?', 'Open any photo and tap Slideshow. Change the interval, transition, and random play in Settings. Tap the screen to stop a slideshow.'],
       ['How do I use the viewer?', 'Swipe left or right to move between items, pinch or double-tap to zoom, and swipe down to close. Videos keep their last playback position when Remember the last playback progress is on. While watching a video, double-tap the left or right side of the screen to rewind or fast-forward.'],
-      ['How do I find my favorites?', 'Tap the heart on any photo or video in the viewer or selection bar. Favorites appear as a dedicated card at the start of Albums and in the Photos menu.'],
+      ['How do I find my favorites?', 'Tap the heart on any photo or video in the viewer or selection bar. Favorites appear as a dedicated card in Albums and in the Photos menu.'],
       ['How do I edit a photo?', 'Open a photo, open More options and choose Edit. Tap an adjustment button (Brightness, Contrast, Saturation or Warmth) to reveal its slider, drag to tune it live, pick a filter, then tap Save copy to keep the original and save the edited photo as a new item.'],
       ['How do I change the grid size?', 'In selection mode open the menu and choose Column count, or set it from Settings. You can pick between 1 and 10 columns.'],
       ['Where is my data stored?', 'Everything — media, previews, and settings — is stored locally in this app on this device. Gallery has no servers, no accounts, and no ads.']
@@ -2286,6 +2401,11 @@
   }
 
   function applyRouteChange() {
+    if (State.route.name === 'album' && albumIsHidden(State.route.album) && !State.hiddenRevealed) {
+      State.route = { name: 'tabs', tab: 'albums' };
+      State.lastTabsTab = 'albums';
+      history.replaceState({ route: State.route }, '');
+    }
     resetOverlaysForRoute();
     renderAll(false);
     mainEl.scrollTop = 0;
@@ -2304,6 +2424,13 @@
   }
 
   function openAlbum(name) {
+    if (albumIsHidden(name) && !State.hiddenRevealed) {
+      State.lastTabsTab = 'albums';
+      State.route = { name: 'tabs', tab: 'albums' };
+      history.replaceState({ route: State.route }, '');
+      applyRouteChange();
+      return;
+    }
     var route = { name: 'album', album: name };
     State.route = route;
     history.pushState({ route: route }, '');
@@ -2690,7 +2817,7 @@
     vid.addEventListener('ended', function () { onVideoEnded(item, vid); });
     vid.addEventListener('error', function () {
       if (token !== viewerToken) return;
-      wrapEl.innerHTML = viewerUnavailable('Could not play this video. The format may not be supported by this browser.');
+      wrapEl.innerHTML = viewerUnavailable('Could not play this video. The format may not be supported on this device.');
       renderViewerBottom();
     });
     vid.src = url;
@@ -3463,7 +3590,7 @@
 
   async function setAsCover(item) {
     if (!item || !item.album) { toast('This item has no album'); return; }
-    var a = getAlbums().filter(function (x) { return x.name === item.album; })[0];
+    var a = getAlbums(null, { hidden: albumIsHidden(item.album) }).filter(function (x) { return x.name === item.album; })[0];
     if (!a) { toast('Album not found'); return; }
     State.settings.albumCovers = State.settings.albumCovers || {};
     State.settings.albumCovers[item.album] = item.id;
@@ -3728,6 +3855,14 @@
           State.settings.pinnedAlbums = pins.filter(function (p) { return p !== name; });
           await commitSettings();
         }
+        if (State.settings.hiddenAlbums && State.settings.hiddenAlbums.indexOf(name) !== -1) {
+          State.settings.hiddenAlbums = State.settings.hiddenAlbums.filter(function (p) { return p !== name; });
+          await commitSettings();
+        }
+        if (State.settings.shownAlbums && State.settings.shownAlbums.indexOf(name) !== -1) {
+          State.settings.shownAlbums = State.settings.shownAlbums.filter(function (p) { return p !== name; });
+          await commitSettings();
+        }
         if (State.settings.albumCovers && State.settings.albumCovers[name]) {
           delete State.settings.albumCovers[name];
           await commitSettings();
@@ -3742,8 +3877,10 @@
 
   function openAlbumCardMenu(name) {
     var pinned = (State.settings.pinnedAlbums || []).indexOf(name) !== -1;
+    var hidden = albumIsHidden(name);
     var count = liveItems().filter(function (i) { return i.album === name; }).length;
     var body = menuBtn('pin', mi('keep'), pinned ? 'Unpin from top' : 'Pin to top', pinned ? 'Show with recent albums' : 'Keep this album at the top of Albums') +
+      menuBtn('visibility', mi(hidden ? 'visibility' : 'visibility_off'), hidden ? 'Show album' : 'Hide album', hidden ? 'Show this album in Albums again' : 'Move this album to the Hidden section') +
       menuBtn('delete', mi('delete_outline'), 'Delete album', 'Remove all ' + count + ' item' + (count === 1 ? '' : 's'), 'danger');
     openSheet({ title: name, body: body });
     State.sheet.onMenuPick = async function (val) {
@@ -3755,6 +3892,10 @@
         await commitSettings();
         renderAll(true);
         toast(pinned ? 'Album unpinned' : 'Album pinned to top');
+      } else if (val === 'visibility') {
+        await setAlbumHidden(name, !hidden);
+        renderAll(true);
+        toast(hidden ? 'Album shown' : 'Album hidden');
       } else if (val === 'delete') {
         deleteAlbumFlow(name);
       }
@@ -3793,6 +3934,18 @@
       case 'open-album':
         if (Date.now() < suppressClickUntil) return;
         openAlbum(el.dataset.album);
+        return;
+      case 'reveal-hidden':
+        State.hiddenRevealed = true;
+        State.lastTabsTab = 'albums';
+        State.route = { name: 'tabs', tab: 'albums' };
+        renderAll(true);
+        return;
+      case 'lock-hidden':
+        State.hiddenRevealed = false;
+        State.selection = null;
+        renderAll(true);
+        toast('Hidden folders locked');
         return;
       case 'open-favorites':
         if (Date.now() < suppressClickUntil) return;
@@ -4151,31 +4304,6 @@
       handleCameraInput(files);
     });
 
-    /* Drag and drop media onto the window */
-    var dragDepth = 0;
-    window.addEventListener('dragenter', function (e) {
-      if (!e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') === -1) return;
-      dragDepth++;
-      document.body.classList.add('is-dragging');
-    });
-    window.addEventListener('dragover', function (e) {
-      if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') !== -1) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-      }
-    });
-    window.addEventListener('dragleave', function (e) {
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (!dragDepth) document.body.classList.remove('is-dragging');
-    });
-    window.addEventListener('drop', function (e) {
-      if (!e.dataTransfer) return;
-      e.preventDefault();
-      dragDepth = 0;
-      document.body.classList.remove('is-dragging');
-      handleDrop(e.dataTransfer);
-    });
-
     document.addEventListener('visibilitychange', function () {
       if (document.hidden) { persistSettings(); }
       else { purgeExpiredTrash().catch(function () {}); }
@@ -4211,37 +4339,6 @@
   /* ------------------------------------------------------------------ */
   /* Init                                                                */
   /* ------------------------------------------------------------------ */
-  function clearWebCaches() {
-    try {
-      if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
-        navigator.serviceWorker.getRegistrations().then(function (regs) {
-          regs.forEach(function (r) { try { r.unregister(); } catch (e) {} });
-        }).catch(function () {});
-      }
-    } catch (e) {}
-    try {
-      if (window.caches && caches.keys) {
-        caches.keys().then(function (keys) {
-          keys.forEach(function (k) { try { caches.delete(k); } catch (e) {} });
-        }).catch(function () {});
-      }
-    } catch (e) {}
-  }
-
-  function registerServiceWorker() {
-    if (window.AndroidGallery || window.NativeMedia) {
-      /* The Android app ships its assets inside the APK, so a service worker is unnecessary and
-         could otherwise hide newer app.js / app.css behind an older cached copy after an update. */
-      clearWebCaches();
-      return;
-    }
-    if (!('serviceWorker' in navigator)) return;
-    if (!/^https?:$/.test(location.protocol)) return;
-    window.addEventListener('load', function () {
-      navigator.serviceWorker.register('sw.js').catch(function () {});
-    });
-  }
-
   async function init() {
     mainEl = $('#main');
     headerEl = $('#app-header');
@@ -4286,7 +4383,6 @@
         loadDeviceMedia({ silent: true }).catch(function () {});
       }
     }
-    registerServiceWorker();
     setInterval(function () { purgeExpiredTrash().catch(function () {}); }, 3600000);
   }
 
