@@ -197,7 +197,64 @@
 
   function editorFullUrl(item) {
     if (isDeviceItem(item)) return deviceSrc(item, 'full');
+    if (Media.needsNative(item.name, item.mime)) return decodedIds.has(item.id) ? decodedUrl(item) : '';
     return item && item.blob ? urlFor('f:' + item.id, item.blob) : '';
+  }
+
+  /* ---- Native decoding for imported images the WebView cannot show ---- */
+  var decodedIds = new Set();
+  var decodeInflight = new Map();
+
+  function decodedUrl(item) {
+    return '/__native/decoded/' + encodeURIComponent(item.id) + '?v=' + encodeURIComponent(String(item.size || 0));
+  }
+
+  function bufferToBase64(buf) {
+    var bytes = new Uint8Array(buf);
+    var parts = [];
+    for (var i = 0; i < bytes.length; i += 0x6000) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + 0x6000))));
+    }
+    return btoa(parts.join(''));
+  }
+
+  /** Uploads one imported image to the Android decoder and returns its decoded URL. */
+  function ensureNativeDecoded(item) {
+    var nm = nativeMedia();
+    if (!nm || !item || isDeviceItem(item) || !item.blob) return Promise.resolve(null);
+    if (typeof nm.decodeBegin !== 'function' || typeof nm.decodeAppend !== 'function' || typeof nm.decodeFinish !== 'function') return Promise.resolve(null);
+    if (decodedIds.has(item.id)) return Promise.resolve(decodedUrl(item));
+    try {
+      if (typeof nm.hasDecoded === 'function' && nm.hasDecoded(item.id)) {
+        decodedIds.add(item.id);
+        return Promise.resolve(decodedUrl(item));
+      }
+    } catch (e) { /* ignore */ }
+    if (decodeInflight.has(item.id)) return decodeInflight.get(item.id);
+    var task = (async function () {
+      try {
+        if (!nm.decodeBegin(item.id)) return null;
+        var CHUNK = 384 * 1024;
+        for (var off = 0; off < item.blob.size; off += CHUNK) {
+          var slice = item.blob.slice(off, Math.min(item.blob.size, off + CHUNK));
+          var buf = await slice.arrayBuffer();
+          if (!nm.decodeAppend(item.id, bufferToBase64(buf))) return null;
+        }
+        if (!nm.decodeFinish(item.id, item.name || '', 2560)) return null;
+        decodedIds.add(item.id);
+        return decodedUrl(item);
+      } catch (err) {
+        return null;
+      }
+    })();
+    decodeInflight.set(item.id, task);
+    return task.then(function (url) {
+      decodeInflight.delete(item.id);
+      return url;
+    }, function () {
+      decodeInflight.delete(item.id);
+      return null;
+    });
   }
 
   function readDeviceAccess() {
@@ -255,7 +312,9 @@
       width: Number(row.width) || 0,
       height: Number(row.height) || 0,
       duration: Number(row.duration) || 0,
-      relPath: relPath
+      relPath: relPath,
+      exifDate: Number(row.dateTaken) || 0,
+      gps: (row.lat || row.lon) ? { lat: Number(row.lat) || 0, lon: Number(row.lon) || 0 } : null
     };
   }
 
@@ -829,19 +888,55 @@
       }
       var thumbUrl = thumbBlob ? urlFor('t:' + id, thumbBlob) : null;
       if (!thumbUrl && item.kind === 'image') {
-        if (State.settings.cachePreviews) {
-          var made = await Media.createSquareThumb(item.blob);
-          if (made) {
-            Store.putThumb(id, made).catch(function () {});
-            cacheThumbBlob(id, made);
-            thumbUrl = urlFor('t:' + id, made);
+        if (Media.needsNative(item.name, item.mime)) {
+          var nativeUrl = await ensureNativeDecoded(item);
+          if (nativeUrl) {
+            if (State.settings.cachePreviews) {
+              try {
+                var resp = await fetch(nativeUrl);
+                var decodedBlob = await resp.blob();
+                var madeNative = await Media.createSquareThumb(decodedBlob);
+                if (madeNative) {
+                  Store.putThumb(id, madeNative).catch(function () {});
+                  cacheThumbBlob(id, madeNative);
+                  thumbUrl = urlFor('t:' + id, madeNative);
+                }
+              } catch (err) { /* fall back to the decoded full image */ }
+            }
+            if (!thumbUrl) thumbUrl = nativeUrl;
           }
+        } else {
+          if (State.settings.cachePreviews) {
+            var made = await Media.createSquareThumb(item.blob);
+            if (made) {
+              Store.putThumb(id, made).catch(function () {});
+              cacheThumbBlob(id, made);
+              thumbUrl = urlFor('t:' + id, made);
+            }
+          }
+          if (!thumbUrl) thumbUrl = urlFor('f:' + id, item.blob);
         }
-        if (!thumbUrl) thumbUrl = urlFor('f:' + id, item.blob);
       }
       if (thumbUrl) { appendImage(el, thumbUrl); return; }
       if (item.kind === 'video') {
-        if (State.settings.cachePreviews) {
+        var videoSrc = null;
+        if (Media.needsNativeVideo(item.name, item.mime)) {
+          videoSrc = await ensureNativeDecoded(item);
+          if (videoSrc && State.settings.cachePreviews) {
+            try {
+              var vresp = await fetch(videoSrc);
+              var vblob = await vresp.blob();
+              var vtN = await captureVideoThumb(vblob);
+              if (vtN) {
+                Store.putThumb(id, vtN).catch(function () {});
+                cacheThumbBlob(id, vtN);
+                appendImage(el, urlFor('t:' + id, vtN));
+                return;
+              }
+            } catch (err) { /* fall back to the video element */ }
+          }
+          if (!videoSrc) { el.classList.add('is-broken'); el.dataset.loaded = '1'; el.dataset.loading = ''; return; }
+        } else if (State.settings.cachePreviews) {
           var vt = await captureVideoThumb(item.blob);
           if (vt) {
             Store.putThumb(id, vt).catch(function () {});
@@ -850,6 +945,7 @@
             return;
           }
         }
+        if (!videoSrc) videoSrc = urlFor('f:' + id, item.blob);
         var vid = document.createElement('video');
         vid.className = 'tile-el';
         vid.muted = true;
@@ -871,7 +967,7 @@
           el.dataset.loaded = '1';
           el.dataset.loading = '';
         }, { once: true });
-        vid.src = urlFor('f:' + id, item.blob);
+        vid.src = videoSrc;
         el.appendChild(vid);
         return;
       }
@@ -1621,8 +1717,27 @@
       };
       try {
         if (kind === 'image') {
-          var dims = await readImageSize(file);
-          if (dims) { item.width = dims.w; item.height = dims.h; }
+          if (Media.needsNative(item.name, item.mime)) {
+            try {
+              var exifN = await Media.readExif(file);
+              if (exifN) {
+                if (exifN.orientation) item.orientation = exifN.orientation;
+                if (exifN.date) { item.exifDate = exifN.date; item.date = exifN.date; }
+                if (exifN.lat != null && exifN.lon != null) item.gps = { lat: exifN.lat, lon: exifN.lon };
+              }
+            } catch (err) { /* metadata is optional */ }
+          } else {
+            var dims = await readImageSize(file);
+            if (dims) { item.width = dims.w; item.height = dims.h; }
+            try {
+              var exif = await Media.readExif(file);
+              if (exif) {
+                if (exif.orientation) item.orientation = exif.orientation;
+                if (exif.date) { item.exifDate = exif.date; item.date = exif.date; }
+                if (exif.lat != null && exif.lon != null) item.gps = { lat: exif.lat, lon: exif.lon };
+              }
+            } catch (err) { /* metadata is optional */ }
+          }
         } else {
           var vm = await readVideoMeta(file);
           if (vm) { item.duration = vm.duration || 0; item.width = vm.width || 0; item.height = vm.height || 0; }
@@ -2241,6 +2356,7 @@
         try {
           if (nm && typeof nm.clearThumbCache === 'function') { nm.clearThumbCache(); clearedNative = true; }
         } catch (e) {}
+        decodedIds.clear();
         if (stats.count) {
           thumbCache.clear();
           revokeAllUrls('t:');
@@ -2355,6 +2471,14 @@
     if (item.width && item.height) {
       var mp = (item.width * item.height / 1000000).toFixed(1);
       rows.push(['Resolution', item.width + ' × ' + item.height + ' (' + mp + 'MP)']);
+    }
+    if (item.exifDate) rows.push(['Taken', formatInfoStamp(item.exifDate)]);
+    if (item.gps && isFinite(item.gps.lat) && isFinite(item.gps.lon)) {
+      rows.push(['Location', Number(item.gps.lat).toFixed(5) + ', ' + Number(item.gps.lon).toFixed(5)]);
+    }
+    if (item.orientation && item.orientation !== 1) {
+      var oriText = { 2: 'Flipped', 3: '180°', 4: 'Flipped', 5: 'Flipped', 6: '90°', 7: 'Flipped', 8: '270°' }[item.orientation] || String(item.orientation);
+      rows.push(['Orientation', oriText]);
     }
     if (item.kind === 'video' && item.duration) rows.push(['Duration', Media.formatDuration(item.duration)]);
     if (isDeviceItem(item)) rows.push(['Source', 'Device storage (MediaStore)']);
@@ -2882,13 +3006,32 @@
       return;
     }
     var url = null;
+    var loading = $('#viewer-loading');
     if (isDeviceItem(item)) {
       url = deviceSrc(item, 'full');
+    } else if (item.kind === 'image' && Media.needsNative(item.name, item.mime)) {
+      if (loading) loading.hidden = false;
+      url = await ensureNativeDecoded(item);
+      if (token !== viewerToken || !State.viewer) return;
+      if (!url) {
+        if (loading) loading.hidden = true;
+        wrapEl.innerHTML = viewerUnavailable('Could not load this image.');
+        return;
+      }
+    } else if (item.kind === 'video' && Media.needsNativeVideo(item.name, item.mime)) {
+      if (loading) loading.hidden = false;
+      url = await ensureNativeDecoded(item);
+      if (token !== viewerToken || !State.viewer) return;
+      if (!url) {
+        if (loading) loading.hidden = true;
+        wrapEl.innerHTML = viewerUnavailable('Could not play this video. The format may not be supported on this device.');
+        renderViewerBottom();
+        return;
+      }
     } else {
       url = urlFor('f:' + item.id, item.blob);
     }
     if (token !== viewerToken || !State.viewer) return;
-    var loading = $('#viewer-loading');
 
     if (item.kind === 'image') {
       var img = new Image();
@@ -3481,6 +3624,9 @@
 
   async function openQuickEditor(item) {
     if (!item || item.kind !== 'image' || !hasMediaSource(item)) { toast('Editing is only available for photos'); return; }
+    if (!isDeviceItem(item) && Media.needsNative(item.name, item.mime)) {
+      await ensureNativeDecoded(item);
+    }
     var ed = { item: item, rot: 0, flipH: false, flipV: false, preset: 'original', adjust: editorDefaultAdjust(), adjustOpen: null, saving: false };
     State.editor = ed;
     var fullSrc = editorFullUrl(item);
@@ -3622,6 +3768,9 @@
     }
     var preview = $('#ed-preview');
     if (preview) updateEditorPreview();
+    if (!isDeviceItem(item) && Media.needsNative(item.name, item.mime)) {
+      await ensureNativeDecoded(item);
+    }
     var fullSrc = editorFullUrl(item);
     var img = await new Promise(function (resolve) {
       var im = new Image();

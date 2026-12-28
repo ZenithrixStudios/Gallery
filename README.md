@@ -13,6 +13,8 @@ A fast, private, fully offline photo and video gallery for Android. Free and ope
 - **Full-screen viewer** with swipe, pinch/double-tap/wheel zoom, rotation, slideshow (interval, transition, random play), video loop modes and remembered playback progress
 - **Overlay details** with name, size, path, resolution, dates and camera info
 - **Import** from folders, multiple files, camera capture and rescan of saved folders
+- **More formats** through built-in native decoders (no network): HEIC/HEIF, AVIF, RAW (CR2, CR3, DNG, NEF, ARW, RAF, RW2, ORF, PEF and more), TIFF, TGA, QOI, EXR, HDR, PNM, Farbfeld, WBMP, JPEG XL, PSD, plus MPEG-1 `.mpg`/`.mpeg` video converted to MP4, and `.ts` video
+- **EXIF** date, GPS location and orientation shown in overlay details
 - **Search, sorting, multi-select, favorites, share**
 - **Trash** with configurable retention period, restore, delete forever and auto-purge
 - **Settings**: dark/light/system theme, 8 accent colors, trash options, file conflict handling, excluded folders, video and slideshow options, preview cache management, privacy policy, help

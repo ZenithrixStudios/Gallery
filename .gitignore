@@ -20,3 +20,7 @@ android/app/src/main/assets/www/
 *.keystore
 *.p12
 *.pem
+
+# Native decoder build output
+android/rust/target/
+android/app/src/main/jniLibs/

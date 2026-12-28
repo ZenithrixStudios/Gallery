@@ -63,6 +63,8 @@ public class MainActivity extends Activity {
     private Uri cameraOutputUri;
     private final ArrayList<String> pendingDeleteKeys = new ArrayList<>();
     private static final Pattern DEVICE_KEY = Pattern.compile("^dev:(image|video):(\\d+)$");
+    private static final Pattern TOKEN = Pattern.compile("^[a-z0-9]{1,64}$");
+    private static final long MAX_DECODE_BYTES = 256L * 1024L * 1024L;
 
     /* Native share state (bridge calls arrive on a WebView background thread). */
     private final ArrayList<Uri> shareUris = new ArrayList<>();
@@ -132,7 +134,7 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
-                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "video/*" });
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "video/*", "application/octet-stream" });
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try {
@@ -493,6 +495,11 @@ public class MainActivity extends Activity {
         if (modern) {
             colList.add("bucket_display_name");
             colList.add("relative_path");
+            if (images) {
+                colList.add("datetaken");
+                colList.add("latitude");
+                colList.add("longitude");
+            }
         } else {
             colList.add("_data");
         }
@@ -512,6 +519,9 @@ public class MainActivity extends Activity {
             int iBucket = c.getColumnIndex(modern ? "bucket_display_name" : "_data");
             int iPath = modern ? c.getColumnIndex("relative_path") : iBucket;
             int iDur = images ? -1 : c.getColumnIndex("duration");
+            int iTaken = (modern && images) ? c.getColumnIndex("datetaken") : -1;
+            int iLat = (modern && images) ? c.getColumnIndex("latitude") : -1;
+            int iLon = (modern && images) ? c.getColumnIndex("longitude") : -1;
             while (c.moveToNext()) {
                 try {
                     long id = c.getLong(iId);
@@ -539,13 +549,23 @@ public class MainActivity extends Activity {
                     int h = iHeight >= 0 ? c.getInt(iHeight) : 0;
                     double dur = 0;
                     if (iDur >= 0 && !c.isNull(iDur)) dur = c.getLong(iDur) / 1000.0;
+                    long taken = (iTaken >= 0 && !c.isNull(iTaken)) ? c.getLong(iTaken) : 0;
+                    double lat = 0, lon = 0;
+                    boolean hasGeo = false;
+                    if (iLat >= 0 && iLon >= 0 && !c.isNull(iLat) && !c.isNull(iLon)) {
+                        lat = c.getDouble(iLat);
+                        lon = c.getDouble(iLon);
+                        if (lat != 0 || lon != 0) hasGeo = true;
+                    }
                     JSONObject o = new JSONObject();
                     o.put("id", id);
                     o.put("kind", kind);
                     o.put("name", name);
                     o.put("mime", mime);
                     o.put("size", size);
-                    o.put("date", (mod > 0 ? mod : add) * 1000L);
+                    o.put("date", taken > 0 ? taken : (mod > 0 ? mod : add) * 1000L);
+                    o.put("dateTaken", taken);
+                    if (hasGeo) { o.put("lat", lat); o.put("lon", lon); }
                     o.put("added", add * 1000L);
                     o.put("album", album);
                     o.put("path", path == null ? "" : path);
@@ -695,6 +715,322 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void clearThumbCache() {
             deleteDir(new File(getCacheDir(), "native-thumbs"));
+            deleteDir(new File(getCacheDir(), "decoded"));
+        }
+
+        /* ---- Native decoding for imported files the WebView cannot show ---- */
+
+        @JavascriptInterface
+        public boolean hasDecoded(String token) {
+            if (token == null || !TOKEN.matcher(token).matches()) return false;
+            File f = new File(new File(getCacheDir(), "decoded"), "imp_" + token + ".jpg");
+            return f.exists() && f.length() > 0;
+        }
+
+        @JavascriptInterface
+        public boolean decodeBegin(String token) {
+            if (token == null || !TOKEN.matcher(token).matches()) return false;
+            try {
+                File dir = new File(getCacheDir(), "decoded");
+                if (!dir.exists()) dir.mkdirs();
+                synchronized (decodeUploads) {
+                    FileOutputStream old = decodeUploads.remove(token);
+                    if (old != null) { try { old.close(); } catch (Exception ignored) {} }
+                    decodeUploads.put(token, new FileOutputStream(new File(dir, "up_" + token + ".tmp")));
+                }
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean decodeAppend(String token, String base64) {
+            if (token == null || base64 == null) return false;
+            synchronized (decodeUploads) {
+                FileOutputStream fos = decodeUploads.get(token);
+                if (fos == null) return false;
+                try {
+                    fos.write(Base64.decode(base64, Base64.DEFAULT));
+                    return true;
+                } catch (Throwable t) {
+                    return false;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean decodeFinish(String token, String name, int maxDim) {
+            if (token == null || !TOKEN.matcher(token).matches()) return false;
+            File dir = new File(getCacheDir(), "decoded");
+            if (!dir.exists()) dir.mkdirs();
+            File tmp = new File(dir, "up_" + token + ".tmp");
+            FileOutputStream fos;
+            synchronized (decodeUploads) { fos = decodeUploads.remove(token); }
+            try { if (fos != null) fos.close(); } catch (Exception ignored) {}
+            try {
+                if (!tmp.exists()) return false;
+                byte[] data = readFileBytes(tmp, MAX_DECODE_BYTES);
+                tmp.delete();
+                if (data == null) return false;
+                if (isMpeg1Name(name)) {
+                    File out = new File(dir, "imp_" + token + ".mp4");
+                    File t = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
+                    if (!RustDecoder.transcodeMpeg1(data, t.getAbsolutePath())) {
+                        t.delete();
+                        return false;
+                    }
+                    if (!t.renameTo(out)) {
+                        t.delete();
+                        return out.exists() && out.length() > 0;
+                    }
+                    return true;
+                }
+                int limit = Math.max(256, Math.min(maxDim <= 0 ? 2560 : maxDim, 4096));
+                Bitmap bmp = RustDecoder.decode(data, name == null ? "" : name, limit);
+                if (bmp == null) return false;
+                byte[] jpg = RustDecoder.toJpeg(bmp, 90);
+                bmp.recycle();
+                if (jpg == null) return false;
+                File out = new File(dir, "imp_" + token + ".jpg");
+                File t = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
+                FileOutputStream o = new FileOutputStream(t);
+                try { o.write(jpg); o.flush(); } finally { try { o.close(); } catch (Exception ignored) {} }
+                if (!t.renameTo(out)) {
+                    t.delete();
+                    return out.exists() && out.length() > 0;
+                }
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Decoded image cache + helpers                                       */
+    /* ------------------------------------------------------------------ */
+    private final Map<String, FileOutputStream> decodeUploads = new HashMap<>();
+
+    /** True when the WebView can display this image itself (no native decode needed). */
+    private boolean isWebImage(String mime, String name) {
+        String m = mime == null ? "" : mime.toLowerCase();
+        if (m.equals("image/jpeg") || m.equals("image/jpg") || m.equals("image/png") || m.equals("image/apng")
+                || m.equals("image/gif") || m.equals("image/webp") || m.equals("image/bmp") || m.equals("image/x-ms-bmp")
+                || m.equals("image/svg+xml") || m.equals("image/x-icon") || m.equals("image/vnd.microsoft.icon")) return true;
+        if (m.equals("image/avif")) return Build.VERSION.SDK_INT >= 31;
+        String lower = name == null ? "" : name.toLowerCase();
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".jfif") || lower.endsWith(".png")
+                || lower.endsWith(".gif") || lower.endsWith(".webp") || lower.endsWith(".bmp")
+                || lower.endsWith(".svg") || lower.endsWith(".ico") || lower.endsWith(".apng")) return true;
+        if (lower.endsWith(".avif")) return Build.VERSION.SDK_INT >= 31;
+        return false;
+    }
+
+    private String displayName(Uri contentUri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(contentUri, new String[] { MediaStore.MediaColumns.DISPLAY_NAME }, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null) return n;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) { try { c.close(); } catch (Exception ignored) {} }
+        }
+        return "";
+    }
+
+    private static byte[] readStreamBytes(InputStream in, long max) {
+        if (in == null) return null;
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > max) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try { in.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private byte[] readUriBytes(Uri uri, long max) {
+        try {
+            return readStreamBytes(getContentResolver().openInputStream(uri), max);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static byte[] readFileBytes(File f, long max) {
+        try {
+            if (f.length() > max) return null;
+            return readStreamBytes(new FileInputStream(f), max);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Decodes a MediaStore image with the native decoders and caches the JPEG. */
+    private WebResourceResponse serveDecodedImage(Uri contentUri, long id, String variant, int maxDim) {
+        try {
+            File dir = new File(getCacheDir(), "decoded");
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, "dev_" + id + "_" + variant + ".jpg");
+            if (!out.exists() || out.length() == 0) {
+                byte[] data = readUriBytes(contentUri, MAX_DECODE_BYTES);
+                if (data == null) return nativeError(404, "Not available");
+                String name = displayName(contentUri);
+                Bitmap bmp = RustDecoder.decode(data, name, maxDim);
+                if (bmp == null) return nativeError(415, "Unsupported format");
+                byte[] jpg = RustDecoder.toJpeg(bmp, "thumb".equals(variant) ? 84 : 90);
+                bmp.recycle();
+                if (jpg == null) return nativeError(500, "Decode failed");
+                File tmp = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try { fos.write(jpg); fos.flush(); } finally { try { fos.close(); } catch (Exception ignored) {} }
+                if (!tmp.renameTo(out)) {
+                    tmp.delete();
+                    if (!out.exists()) return nativeError(500, "Cache error");
+                }
+            }
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Content-Length", String.valueOf(out.length()));
+            headers.put("Cache-Control", "public, max-age=604800");
+            return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new FileInputStream(out));
+        } catch (SecurityException se) {
+            return nativeError(403, "No access");
+        } catch (Throwable t) {
+            return nativeError(404, "Not available");
+        }
+    }
+
+    private WebResourceResponse serveDecodedToken(String token, WebResourceRequest request) {
+        if (token == null || !TOKEN.matcher(token).matches()) return nativeError(400, "Bad request");
+        try {
+            File dir = new File(getCacheDir(), "decoded");
+            File img = new File(dir, "imp_" + token + ".jpg");
+            if (img.exists() && img.length() > 0) {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Content-Length", String.valueOf(img.length()));
+                headers.put("Cache-Control", "public, max-age=604800");
+                return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new FileInputStream(img));
+            }
+            File vid = new File(dir, "imp_" + token + ".mp4");
+            if (vid.exists() && vid.length() > 0) return serveCachedFile(vid, "video/mp4", request);
+            return nativeError(404, "Not found");
+        } catch (Throwable t) {
+            return nativeError(404, "Not available");
+        }
+    }
+
+    private static boolean isMpeg1Name(String name) {
+        if (name == null) return false;
+        String lower = name.toLowerCase();
+        return lower.endsWith(".mpg") || lower.endsWith(".mpeg");
+    }
+
+    /** Serves a cached file with HTTP Range support (used for transcoded MP4 files). */
+    private WebResourceResponse serveCachedFile(File file, String mime, WebResourceRequest request) {
+        try {
+            long total = file.length();
+            if (total <= 0) return nativeError(404, "Not found");
+            long start = 0, end = total - 1;
+            int status = 200;
+            String range = null;
+            Map<String, String> reqHeaders = request == null ? null : request.getRequestHeaders();
+            if (reqHeaders != null) {
+                range = reqHeaders.get("Range");
+                if (range == null) range = reqHeaders.get("range");
+            }
+            if (range != null) {
+                long[] r = parseRange(range, total);
+                if (r == null) return nativeError(416, "Range not satisfiable");
+                start = r[0];
+                end = r[1];
+                status = 206;
+            }
+            FileInputStream fis = new FileInputStream(file);
+            long toSkip = start;
+            while (toSkip > 0) {
+                long skipped = fis.skip(toSkip);
+                if (skipped <= 0) break;
+                toSkip -= skipped;
+            }
+            long length = end - start + 1;
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Accept-Ranges", "bytes");
+            headers.put("Content-Length", String.valueOf(length));
+            headers.put("Cache-Control", "public, max-age=604800");
+            if (status == 206) headers.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
+            return new WebResourceResponse(mime, null, status, status == 206 ? "Partial Content" : "OK", headers,
+                    new BoundedStream(fis, null, length));
+        } catch (Throwable t) {
+            return nativeError(404, "Not available");
+        }
+    }
+
+    /** Transcodes an MPEG-1 MediaStore video once and serves the cached MP4. */
+    private WebResourceResponse serveTranscodedVideo(Uri contentUri, long id, WebResourceRequest request) {
+        try {
+            File dir = new File(getCacheDir(), "decoded");
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, "dev_mpg_" + id + ".mp4");
+            if (!out.exists() || out.length() == 0) {
+                byte[] data = readUriBytes(contentUri, MAX_DECODE_BYTES);
+                if (data == null) return nativeError(404, "Not available");
+                File tmp = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
+                if (!RustDecoder.transcodeMpeg1(data, tmp.getAbsolutePath())) {
+                    tmp.delete();
+                    return nativeError(415, "Could not convert this video");
+                }
+                if (!tmp.renameTo(out) && !out.exists()) {
+                    tmp.delete();
+                    return nativeError(500, "Cache error");
+                }
+            }
+            return serveCachedFile(out, "video/mp4", request);
+        } catch (Throwable t) {
+            return nativeError(404, "Not available");
+        }
+    }
+
+    /** Poster frame for an MPEG-1 MediaStore video. */
+    private WebResourceResponse serveMpegPoster(Uri contentUri, long id) {
+        try {
+            File dir = new File(getCacheDir(), "native-thumbs");
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, "mpg_" + id + ".jpg");
+            if (!out.exists() || out.length() == 0) {
+                byte[] data = readUriBytes(contentUri, MAX_DECODE_BYTES);
+                if (data == null) return nativeError(404, "Not available");
+                Bitmap bmp = RustDecoder.mpeg1FirstFrame(data, 512);
+                if (bmp == null) return nativeError(415, "Unsupported format");
+                byte[] jpg = RustDecoder.toJpeg(bmp, 84);
+                bmp.recycle();
+                if (jpg == null) return nativeError(500, "Decode failed");
+                File tmp = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try { fos.write(jpg); fos.flush(); } finally { try { fos.close(); } catch (Exception ignored) {} }
+                if (!tmp.renameTo(out) && !out.exists()) {
+                    tmp.delete();
+                    return nativeError(500, "Cache error");
+                }
+            }
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Content-Length", String.valueOf(out.length()));
+            headers.put("Cache-Control", "public, max-age=604800");
+            return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new FileInputStream(out));
+        } catch (Throwable t) {
+            return nativeError(404, "Not available");
         }
     }
 
@@ -715,6 +1051,9 @@ public class MainActivity extends Activity {
     private WebResourceResponse serveNativeMedia(Uri url, WebResourceRequest request) {
         String path = url.getPath();
         if (path == null || !path.startsWith("/__native/")) return null;
+        if (path.startsWith("/__native/decoded/")) {
+            return serveDecodedToken(path.substring("/__native/decoded/".length()), request);
+        }
         String[] parts = path.substring("/__native/".length()).split("/");
         if (parts.length < 3) return nativeError(404, "Not found");
         String variant = parts[0];
@@ -748,7 +1087,11 @@ public class MainActivity extends Activity {
                                 : MediaStore.Images.Thumbnails.getThumbnail(getContentResolver(), id, MediaStore.Images.Thumbnails.MINI_KIND, null);
                     } catch (Throwable ignored) {}
                 }
-                if (bmp == null) return nativeError(404, "No thumbnail");
+                if (bmp == null) {
+                    if (!isVideo) return serveDecodedImage(contentUri, id, "thumb", 512);
+                    if (isMpeg1Name(displayName(contentUri))) return serveMpegPoster(contentUri, id);
+                    return nativeError(404, "No thumbnail");
+                }
                 File tmp = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
                 FileOutputStream fos = new FileOutputStream(tmp);
                 try {
@@ -808,7 +1151,18 @@ public class MainActivity extends Activity {
         try {
             ContentResolver cr = getContentResolver();
             String mime = cr.getType(contentUri);
-            if (mime == null || mime.isEmpty()) mime = isVideo ? "video/mp4" : "image/jpeg";
+            String fileName = displayName(contentUri);
+            if (mime == null || mime.isEmpty()) {
+                String lower = fileName.toLowerCase();
+                if (isVideo && lower.endsWith(".ts")) mime = "video/mp2t";
+                else mime = isVideo ? "video/mp4" : "image/jpeg";
+            }
+            if (isVideo && isMpeg1Name(fileName)) {
+                return serveTranscodedVideo(contentUri, id, request);
+            }
+            if (!isVideo && !isWebImage(mime, fileName)) {
+                return serveDecodedImage(contentUri, id, "full", 2560);
+            }
             String range = null;
             Map<String, String> reqHeaders = request.getRequestHeaders();
             if (reqHeaders != null) {
@@ -897,7 +1251,7 @@ public class MainActivity extends Activity {
         @Override
         public void close() throws IOException {
             try { super.close(); } catch (IOException ignored) {}
-            try { pfd.close(); } catch (Exception ignored) {}
+            if (pfd != null) { try { pfd.close(); } catch (Exception ignored) {} }
         }
     }
 

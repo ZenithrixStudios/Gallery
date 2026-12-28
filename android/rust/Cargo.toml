@@ -1,0 +1,32 @@
+[package]
+name = "gallery_decoder"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "gallery_decoder"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 4
+strip = true
+
+[dependencies]
+jni = "0.21"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "tga", "qoi", "exr", "hdr", "pnm", "ff", "ico"] }
+heifer = { version = "1.11", default-features = false, features = ["heic", "avif", "unci-compression"] }
+flashraw = { version = "0.7", default-features = false }
+jxl-oxide = { version = "0.12", default-features = false, features = ["image"] }
+zune-psd = "0.5"
+zune-core = "0.5"
+wbmp = "0.1"
+filmcraft-mpegts = "0.9"
+plmpeg = "0.1"
+oxideav-mp2 = "0.0.13"
+rusty_h264-encoder = "1.0"
+rusty_h264-common = "1.0"
+fdk-aac-rs = { version = "0.1", default-features = false, features = ["encoder"] }
+mp4 = "0.14"
