@@ -1107,13 +1107,13 @@ public class MainActivity extends Activity {
         boolean isVideo = "video".equals(kind);
         Uri contentUri = ContentUris.withAppendedId(
                 isVideo ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
-        if ("thumb".equals(variant)) return serveThumb(contentUri, isVideo, id);
+        if ("thumb".equals(variant)) return serveThumb(contentUri, isVideo, id, request);
         if ("full".equals(variant)) return serveFull(contentUri, isVideo, id, request);
         return nativeError(404, "Not found");
     }
 
     @SuppressWarnings("deprecation")
-    private WebResourceResponse serveThumb(Uri contentUri, boolean isVideo, long id) {
+    private WebResourceResponse serveThumb(Uri contentUri, boolean isVideo, long id, WebResourceRequest request) {
         try {
             File dir = new File(getCacheDir(), "native-thumbs");
             if (!dir.exists()) dir.mkdirs();
@@ -1131,7 +1131,13 @@ public class MainActivity extends Activity {
                     } catch (Throwable ignored) {}
                 }
                 if (bmp == null) {
-                    if (!isVideo) return serveDecodedImage(contentUri, id, "thumb", 512);
+                    if (!isVideo) {
+                        String mime = getContentResolver().getType(contentUri);
+                        if (isWebImage(mime, displayName(contentUri))) {
+                            return serveFull(contentUri, false, id, request);
+                        }
+                        return serveDecodedImage(contentUri, id, "thumb", 512);
+                    }
                     if (isMpeg1Name(displayName(contentUri))) return serveMpegPoster(contentUri, id);
                     return nativeError(404, "No thumbnail");
                 }
@@ -1198,7 +1204,15 @@ public class MainActivity extends Activity {
             if (mime == null || mime.isEmpty()) {
                 String lower = fileName.toLowerCase();
                 if (isVideo && lower.endsWith(".ts")) mime = "video/mp2t";
-                else mime = isVideo ? "video/mp4" : "image/jpeg";
+                else if (isVideo) mime = "video/mp4";
+                else if (lower.endsWith(".svg")) mime = "image/svg+xml";
+                else if (lower.endsWith(".png") || lower.endsWith(".apng")) mime = "image/png";
+                else if (lower.endsWith(".gif")) mime = "image/gif";
+                else if (lower.endsWith(".webp")) mime = "image/webp";
+                else if (lower.endsWith(".bmp")) mime = "image/bmp";
+                else if (lower.endsWith(".ico")) mime = "image/x-icon";
+                else if (lower.endsWith(".avif")) mime = "image/avif";
+                else mime = "image/jpeg";
             }
             if (isVideo && isMpeg1Name(fileName)) {
                 return serveTranscodedVideo(contentUri, id, request);
