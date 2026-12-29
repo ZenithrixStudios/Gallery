@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var APP_VERSION = '1.2.7';
+  var APP_VERSION = '1.2.8';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -193,6 +193,11 @@
   /** URL served by the Android WebView interceptor: /__native/thumb|full/image|video/<MediaStore id> */
   function deviceSrc(item, variant) {
     return '/__native/' + (variant === 'thumb' ? 'thumb' : 'full') + '/' + (item.kind === 'video' ? 'video' : 'image') + '/' + encodeURIComponent(item.mediaId);
+  }
+
+  /** Fallback URL: Android decodes the image with its own decoder and serves a JPEG. */
+  function deviceFallbackSrc(item, variant) {
+    return '/__native/dec/' + (variant === 'thumb' ? 'thumb' : 'full') + '/image/' + encodeURIComponent(item.mediaId);
   }
 
   function editorFullUrl(item) {
@@ -846,8 +851,9 @@
     }
   }
 
-  function appendImage(host, src) {
+  function appendImage(host, src, fallbackSrc) {
     var img = new Image();
+    var triedFallback = false;
     img.className = 'tile-el';
     img.alt = '';
     img.decoding = 'async';
@@ -858,6 +864,11 @@
       host.dataset.loading = '';
     };
     img.onerror = function () {
+      if (fallbackSrc && !triedFallback) {
+        triedFallback = true;
+        img.src = fallbackSrc;
+        return;
+      }
       img.remove();
       host.classList.add('is-broken');
       host.dataset.loaded = '1';
@@ -876,7 +887,7 @@
     el.dataset.loading = '1';
     try {
       if (isDeviceItem(item)) {
-        appendImage(el, deviceSrc(item, 'thumb'));
+        appendImage(el, deviceSrc(item, 'thumb'), item.kind === 'image' ? deviceFallbackSrc(item, 'thumb') : null);
         return;
       }
       if (!item.blob) { el.classList.add('is-broken'); el.dataset.loaded = '1'; el.dataset.loading = ''; return; }
@@ -2878,6 +2889,18 @@
     return '<div class="viewer-missing"><span class="mi">broken_image</span><p>' + escHtml(message) + '</p></div>';
   }
 
+  /** Shows the image error. If the URL returned a bad HTTP status, adds it to the message. */
+  function viewerImageFailed(token, url) {
+    wrapEl.innerHTML = viewerUnavailable('Could not load this image.');
+    if (!url || typeof fetch !== 'function') return;
+    fetch(url, { cache: 'no-store' }).then(function (resp) {
+      if (token !== viewerToken || !State.viewer) return;
+      if (resp.status && resp.status !== 200) {
+        wrapEl.innerHTML = viewerUnavailable('Could not load this image. (HTTP ' + resp.status + ')');
+      }
+    }).catch(function () {});
+  }
+
   function openViewer(ids, index, context) {
     ids = (ids || []).filter(function (id) { return State.byId.has(id); });
     if (!ids.length) return;
@@ -3006,9 +3029,11 @@
       return;
     }
     var url = null;
+    var fallbackUrl = null;
     var loading = $('#viewer-loading');
     if (isDeviceItem(item)) {
       url = deviceSrc(item, 'full');
+      if (item.kind === 'image') fallbackUrl = deviceFallbackSrc(item, 'full');
     } else if (item.kind === 'image' && Media.needsNative(item.name, item.mime)) {
       if (loading) loading.hidden = false;
       url = await ensureNativeDecoded(item);
@@ -3035,6 +3060,7 @@
 
     if (item.kind === 'image') {
       var img = new Image();
+      var triedFallback = false;
       img.className = 'viewer-img';
       img.alt = item.name || '';
       img.draggable = false;
@@ -3042,8 +3068,14 @@
       img.onload = function () { if (token === viewerToken && loading) loading.hidden = true; };
       img.onerror = function () {
         if (token !== viewerToken) return;
+        if (fallbackUrl && !triedFallback) {
+          triedFallback = true;
+          if (loading) loading.hidden = false;
+          img.src = fallbackUrl;
+          return;
+        }
         if (loading) loading.hidden = true;
-        wrapEl.innerHTML = viewerUnavailable('Could not load this image.');
+        viewerImageFailed(token, img.src);
       };
       img.src = url;
       wrapEl.appendChild(img);

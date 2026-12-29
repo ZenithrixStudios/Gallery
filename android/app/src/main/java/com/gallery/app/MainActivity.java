@@ -913,6 +913,39 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Fallback: decodes a MediaStore image with Android's own decoder and caches the JPEG. */
+    private WebResourceResponse servePlatformDecodedImage(Uri contentUri, long id, String variant, int maxDim) {
+        try {
+            File dir = new File(getCacheDir(), "decoded");
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, "dev_pf_" + id + "_" + variant + ".jpg");
+            if (!out.exists() || out.length() == 0) {
+                byte[] data = readUriBytes(contentUri, MAX_DECODE_BYTES);
+                if (data == null) return nativeError(404, "Not available");
+                Bitmap bmp = RustDecoder.decodeWithPlatform(data, maxDim);
+                if (bmp == null) return nativeError(415, "Unsupported format");
+                byte[] jpg = RustDecoder.toJpeg(bmp, "thumb".equals(variant) ? 84 : 90);
+                bmp.recycle();
+                if (jpg == null) return nativeError(500, "Decode failed");
+                File tmp = new File(dir, out.getName() + "." + System.nanoTime() + ".tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try { fos.write(jpg); fos.flush(); } finally { try { fos.close(); } catch (Exception ignored) {} }
+                if (!tmp.renameTo(out)) {
+                    tmp.delete();
+                    if (!out.exists()) return nativeError(500, "Cache error");
+                }
+            }
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Content-Length", String.valueOf(out.length()));
+            headers.put("Cache-Control", "public, max-age=604800");
+            return new WebResourceResponse("image/jpeg", null, 200, "OK", headers, new FileInputStream(out));
+        } catch (SecurityException se) {
+            return nativeError(403, "No access");
+        } catch (Throwable t) {
+            return nativeError(404, "Not available");
+        }
+    }
+
     private WebResourceResponse serveDecodedToken(String token, WebResourceRequest request) {
         if (token == null || !TOKEN.matcher(token).matches()) return nativeError(400, "Bad request");
         try {
@@ -1053,6 +1086,16 @@ public class MainActivity extends Activity {
         if (path == null || !path.startsWith("/__native/")) return null;
         if (path.startsWith("/__native/decoded/")) {
             return serveDecodedToken(path.substring("/__native/decoded/".length()), request);
+        }
+        if (path.startsWith("/__native/dec/")) {
+            String[] dp = path.substring("/__native/dec/".length()).split("/");
+            if (dp.length < 3 || !"image".equals(dp[1])) return nativeError(400, "Bad request");
+            String dvariant = dp[0];
+            if (!"thumb".equals(dvariant) && !"full".equals(dvariant)) return nativeError(400, "Bad request");
+            long did;
+            try { did = Long.parseLong(dp[2]); } catch (Exception e) { return nativeError(400, "Bad request"); }
+            Uri duri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, did);
+            return servePlatformDecodedImage(duri, did, dvariant, "thumb".equals(dvariant) ? 512 : 2560);
         }
         String[] parts = path.substring("/__native/".length()).split("/");
         if (parts.length < 3) return nativeError(404, "Not found");

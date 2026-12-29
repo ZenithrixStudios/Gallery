@@ -68,6 +68,15 @@ final class RustDecoder {
         }
     }
 
+    /** Decodes with Android's own image codecs only (no native library). */
+    static Bitmap decodeWithPlatform(byte[] data, int maxDim) {
+        if (data == null || data.length == 0) return null;
+        if (maxDim <= 0) maxDim = 2048;
+        Bitmap bmp = decodePlatform(data, maxDim);
+        if (bmp != null) bmp = scaleDown(bmp, maxDim);
+        return bmp;
+    }
+
     private static Bitmap decodePlatform(byte[] data, int maxDim) {
         if (Build.VERSION.SDK_INT >= 28) {
             try {
