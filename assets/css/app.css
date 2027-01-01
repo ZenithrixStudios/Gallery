@@ -1882,6 +1882,10 @@ button.s-row.row-trash:active {
   justify-content: center;
   transition: filter 0.2s ease;
 }
+.viewer-media-wrap.is-video {
+  box-sizing: border-box;
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 92px);
+}
 .viewer.max-brightness .viewer-media-wrap {
   filter: brightness(1.3);
 }

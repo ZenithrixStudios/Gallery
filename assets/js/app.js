@@ -25,7 +25,7 @@
     { value: 'name_desc', label: 'Name (Z–A)' },
     { value: 'largest', label: 'Largest first' }
   ];
-  var APP_VERSION = '1.2.9';
+  var APP_VERSION = '1.3.0';
   var LOOP_LABELS = { all: 'Loop All', one: 'Single Loop', off: 'No Loop' };
   var TRANSITION_LABELS = { natural: 'Natural', fade: 'Fade', slide: 'Slide', zoom: 'Zoom', none: 'None' };
   var SCREEN_LABELS = { albums: 'Albums', photos: 'Photos', videos: 'Videos', settings: 'Settings' };
@@ -2896,7 +2896,8 @@
     fetch(url, { cache: 'no-store' }).then(function (resp) {
       if (token !== viewerToken || !State.viewer) return;
       if (resp.status && resp.status !== 200) {
-        wrapEl.innerHTML = viewerUnavailable('Could not load this image. (HTTP ' + resp.status + ')');
+        if (resp.status === 415) wrapEl.innerHTML = viewerUnavailable('This image file is broken or not supported.');
+        else wrapEl.innerHTML = viewerUnavailable('Could not load this image. (HTTP ' + resp.status + ')');
       }
     }).catch(function () {});
   }
@@ -3118,6 +3119,7 @@
       renderViewerBottom();
     });
     vid.src = url;
+    wrapEl.classList.add('is-video');
     wrapEl.appendChild(vid);
     State.viewer.currentVideo = vid;
     var pr = vid.play();

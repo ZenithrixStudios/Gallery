@@ -530,7 +530,8 @@ public class MainActivity extends Activity {
                     if (name == null || name.isEmpty()) name = (images ? "IMG_" : "VID_") + id + (images ? ".jpg" : ".mp4");
                     String mime = iMime >= 0 ? c.getString(iMime) : null;
                     if (mime == null || mime.isEmpty()) mime = images ? "image/jpeg" : "video/mp4";
-                    long size = iSize >= 0 ? c.getLong(iSize) : 0;
+                    long size = iSize >= 0 ? c.getLong(iSize) : -1;
+                    if (size == 0) continue; /* stale media row, file is gone */
                     long mod = iMod >= 0 ? c.getLong(iMod) : 0;
                     long add = iAdd >= 0 ? c.getLong(iAdd) : 0;
                     String path = iPath >= 0 ? c.getString(iPath) : null;
@@ -887,7 +888,7 @@ public class MainActivity extends Activity {
             File out = new File(dir, "dev_" + id + "_" + variant + ".jpg");
             if (!out.exists() || out.length() == 0) {
                 byte[] data = readUriBytes(contentUri, MAX_DECODE_BYTES);
-                if (data == null) return nativeError(404, "Not available");
+                if (data == null || data.length == 0) return nativeError(404, "Not available");
                 String name = displayName(contentUri);
                 Bitmap bmp = RustDecoder.decode(data, name, maxDim);
                 if (bmp == null) return nativeError(415, "Unsupported format");
@@ -921,8 +922,9 @@ public class MainActivity extends Activity {
             File out = new File(dir, "dev_pf_" + id + "_" + variant + ".jpg");
             if (!out.exists() || out.length() == 0) {
                 byte[] data = readUriBytes(contentUri, MAX_DECODE_BYTES);
-                if (data == null) return nativeError(404, "Not available");
-                Bitmap bmp = RustDecoder.decodeWithPlatform(data, maxDim);
+                if (data == null || data.length == 0) return nativeError(404, "Not available");
+                String name = displayName(contentUri);
+                Bitmap bmp = RustDecoder.decode(data, name, maxDim);
                 if (bmp == null) return nativeError(415, "Unsupported format");
                 byte[] jpg = RustDecoder.toJpeg(bmp, "thumb".equals(variant) ? 84 : 90);
                 bmp.recycle();
